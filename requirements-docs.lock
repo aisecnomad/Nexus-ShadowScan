@@ -8,8 +8,9 @@
 # platformdirs was aligned to the reviewed CI pin and its published artifact
 # hashes on 2026-10-14 (4.13.0 on 2026-10-15; 4.13.3 on 2026-10-19; 4.13.4 on
 # 2026-10-21; 4.13.5 on 2026-10-26; 4.14.0 on 2026-11-04; 4.14.3 on
-# 2026-11-05; 4.14.5 on 2026-11-12; 4.14.7 on 2026-11-23) so the combined
-# development install remains resolvable.
+# 2026-11-05; 4.14.5 on 2026-11-12; 4.14.7 on 2026-11-23; 4.14.8, with
+# packaging 26.4, on 2026-12-13) so the combined development install remains
+# resolvable.
 #
 # Install with --require-hashes --only-binary=:all: so the docs build never
 # resolves from the live index on a version pin alone. Dependabot does not
@@ -343,18 +344,18 @@ mkdocstrings==1.0.7 \
 mkdocstrings-python==2.0.9 \
     --hash=sha256:ae945637dc0618c6beedbee169f10c0234b77f322c53db3fc9fb4c29b3013038 \
     --hash=sha256:c0233eff3f84d78110df50541918e7ec2bcff8e1614faddea34290a90321a416
-packaging==26.3 \
-    --hash=sha256:94edc256424af38762eb31306eed28beb9f0efc50a8837492c9d6fd6004aed79 \
-    --hash=sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c
+packaging==26.4 \
+    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2 \
+    --hash=sha256:c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a
 paginate==0.5.7 \
     --hash=sha256:22bd083ab41e1a8b4f3690544afb2c60c25e5c9a63a30fa2f483f6c60c8e5945 \
     --hash=sha256:b885e2af73abcf01d9559fd5216b57ef722f8c42affbb63942377668e35c7591
 pathspec==1.1.1 \
     --hash=sha256:17db5ecd524104a120e173814c90367a96a98d07c45b2e10c2f3919fff91bf5a \
     --hash=sha256:a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189
-platformdirs==4.14.7 \
-    --hash=sha256:391513b74707c42335fff3ea17eaac657a7ee9ffcadd809634d34ea594d0122c \
-    --hash=sha256:5472257c1cf97a14658af52997011c7e59e4aebf3a24950b973c11b579e1b074
+platformdirs==4.14.8 \
+    --hash=sha256:1e34af590de4d978631b751eb2202f2fee4497537a17c1720b12fcf57b331392 \
+    --hash=sha256:96893d686e84e9e6f358a9ea41a8de544df66dbf2ba6cda250e7dc73acf85b9b
 pygments==2.21.0 \
     --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9 \
     --hash=sha256:610ca751c9bc2492b38eb9a38a7fbc93edbbb2d7182edaf34e66ae493dee5c8c
