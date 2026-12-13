@@ -104,6 +104,7 @@ def test_malformed_projection_keeps_independent_grants(tmp_path, run_connector, 
     ]
     findings, ctx = run_connector("identity.entra", input=_export(tmp_path, records))
     assert ctx.stats.incomplete
+    assert ctx.stats.incomplete_reasons["unparsed-input"] >= 1
     assert [f.resource for f in findings] == ["entra:sp:projected"]
     assert "Mail.Read" in findings[0].permissions and "agent-blueprint-hint" not in findings[0].tags
 

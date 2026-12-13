@@ -879,13 +879,13 @@ class EntraConnector(BaseConnector):
             projected = blueprint_hint(sp)
             if projected is None:
                 graph.rejected = True
-                self.ctx.warn("identity.entra: malformed service principal blueprint id; coverage incomplete")
+                self.ctx.warn("identity.entra: malformed blueprint ID", reason="unparsed-input")
                 continue
             typed = graph.agent_identities.get(sp_id, {}).get("agentIdentityBlueprintId")
             if typed and typed.casefold() != projected:
                 graph.conflicting_sps.add(sp_id)
                 graph.conflicting_snapshots.setdefault(sp_id, [sp])
-                self.ctx.warn("identity.entra: conflicting agent blueprint ids; coverage incomplete")
+                self.ctx.warn("identity.entra: conflicting blueprint IDs", reason="unparsed-input")
 
     def _add_unique(
         self,
