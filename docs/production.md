@@ -26,6 +26,12 @@ paths can gain it. These are offline path observations, not proof of execution.
 
 ## Candidate usability and release-evidence changes
 
+For offline process inventories, review newly recognized server commands
+and model-argument observations separately. A process argument does not
+establish that a request succeeded or that the process acted autonomously.
+Reconcile Gemini CLI findings against the source export before treating a
+disappearance as remediation. Live process collection is unchanged.
+
 Before upgrading, compare a complete scan against the last reviewed baseline.
 Inspect newly attributed providers, Entra blueprint hints, GitHub applications
 and MCP plugin clients. Reconcile changed evidence before updating inventory.

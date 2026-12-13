@@ -1459,6 +1459,13 @@ live DNS lookup, packet capture or external fingerprint query.
 ## Runtime
 
 ### `runtime.processes`
+Saved process inventories also recognize explicit serving commands and
+selected Python inference scripts with an exact known model argument.
+The latter produce a lower-weight observation without exposing the argument
+or attributing a provider. A generic API name alone is insufficient.
+Commands specific to the Gemini exchange are distinguished from Google's CLI.
+These additional checks apply to exports only.
+
 Reports AI tools seen running, per host, user and tool: coding-agent CLIs
 (also as npm packages or Python modules), AI desktop apps matched by
 executable and install path, MCP servers launched through `npx`, `uvx`,

@@ -15,6 +15,10 @@ Counts and figures quoted in an entry are those of its date.
 
 ### Collection, evaluation and release review (December 13)
 
+- Offline process inventory recognizes additional explicit launch targets.
+  A known model argument on a supported inference script yields a separate
+  lower-weight observation. The model value stays out of the report.
+  A generic API name remains insufficient. Live collection is unchanged.
 - The code connector associates an exact local MCP reference with an already
   parsed, in-scope configuration. The reference cannot add a read or extend
   the scan root. Client attribution is recorded as metadata. C# raw strings

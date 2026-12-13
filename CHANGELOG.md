@@ -8,6 +8,8 @@ explain operator migrations. Earlier per-change entries are preserved in the
 
 ## Unreleased
 
+- Saved process inventories distinguish Gemini exchange commands and add
+  evidence for explicit inference, tool and server entry points.
 - Code scans now resolve local plugin references and C# raw strings more
   accurately. Provider, Entra and GitHub attribution changes can add findings.
   Slack gains an optional AI filter. The development tools check benchmark
