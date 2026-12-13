@@ -52,5 +52,5 @@ Exit `2` means invalid inputs, a bundled corpus, an AI-labeled ledger, incomplet
 coverage or an output error.
 
 A passing code-filesystem gate does not prove cloud, identity, SaaS or gateway
-recall, and it does not prove an agent executed. Run the AWS/Slack canary
+recall, and it does not prove an agent executed. Run the relevant AWS, Entra or Slack canary
 runners with approved tenant credentials before enabling `--fail-on`.

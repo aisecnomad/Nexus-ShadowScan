@@ -10,6 +10,7 @@
     "min_negative_cases": 200,
     "min_precision": 0.98,
     "min_recall": 0.95,
+    "min_f1": 0.98,
     "min_specificity": 0.99,
     "min_precision_lower95": 0.95,
     "min_recall_lower95": 0.95,

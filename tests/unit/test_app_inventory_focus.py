@@ -141,3 +141,20 @@ def test_projected_blueprint_cannot_supply_agent_registry_binding(tmp_path, run_
     by, bindings, incomplete = run({**identity, "agentIdentityBlueprintId": "another-blueprint"})
     assert incomplete and not bindings
     assert by["entra:unresolved-principal:projected"].metadata["identity_unresolved"]
+
+
+def test_untyped_graph_records_preserve_identity_and_grants(fixtures, tmp_path, run_connector):
+    path = fixtures / "identity" / "entra_graph.json"
+    records = json.loads(path.read_text(encoding="utf-8"))
+    for record in records:
+        record.pop("_kind")
+
+    def inventory(source, *, incomplete=False):
+        findings, ctx = run_connector("identity.entra", input=str(source), tenant_id="tenant")
+        assert ctx.stats.incomplete is incomplete
+        return {f.id: (f.kind, f.resource, f.permissions, f.metadata) for f in findings}
+
+    expected = inventory(path)
+    assert expected and inventory(_export(tmp_path, records)) == expected
+    records.append({"id": "unknown-shape"})
+    assert inventory(_export(tmp_path, records), incomplete=True) == expected
