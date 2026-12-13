@@ -254,3 +254,65 @@ def test_rust_inner_attribute_at_file_start_is_not_mistaken_for_shebang() -> Non
     assert _is_unmasked(source, spans, "allow(dead_code)")
     assert _is_unmasked(source, spans, "allow(unused)")
     assert _is_unmasked(source, spans, "Call()")
+
+
+def test_fsharp_triple_quoted_strings_use_fixed_three_quote_delimiters() -> None:
+    source = (
+        'let empty = """"""\n'
+        'let doc = """inert "FakeAgent()" \\path"""\n'
+        'let msg = $"""prefix {RealAgent()}"""\n'
+        "let live = OpenAI()\n"
+    )
+    spans, incomplete = noncode_ranges(source, "dotnet", ".fs")
+    assert not incomplete
+    assert _is_masked(source, spans, '""""""')
+    assert _is_masked(source, spans, "FakeAgent()")
+    assert _is_unmasked(source, spans, "RealAgent()")
+    assert _is_unmasked(source, spans, "OpenAI()")
+
+
+def test_scala_raw_and_custom_interpolators_honor_escaped_quotes() -> None:
+    source = (
+        "object O {\n"
+        '  val s = raw"quoted \\"FakeCall()\\" tail"\n'
+        '  val c = custom"prefix \\"AlsoFake()\\" ${RealCall()}"\n'
+        '  val slash = raw"trailing\\\\"\n'
+        "  val live = LiveAgent()\n"
+        "}\n"
+    )
+    spans, incomplete = noncode_ranges(source, "java", ".scala")
+    assert not incomplete
+    assert _is_masked(source, spans, "FakeCall()")
+    assert _is_masked(source, spans, "AlsoFake()")
+    assert _is_unmasked(source, spans, "RealCall()")
+    assert _is_unmasked(source, spans, "LiveAgent()")
+
+
+def test_ruby_command_argument_heredocs_are_masked_without_breaking_shift_operators() -> None:
+    source = (
+        "puts <<~TEXT\n"
+        "  FakeAgent.new\n"
+        "TEXT\n"
+        "logger.info <<-MSG\n"
+        "  AnotherFake.new\n"
+        "MSG\n"
+        "puts <<~FIRST, <<~SECOND\n"
+        "  FakeOne.new\n"
+        "FIRST\n"
+        "  FakeTwo.new\n"
+        "SECOND\n"
+        "def <<(other)\n"
+        "  LiveInDef.new\n"
+        "end\n"
+        "arr<<item\n"
+        "arr << other\n"
+        "LiveAfter.new\n"
+    )
+    spans, incomplete = noncode_ranges(source, "ruby", ".rb")
+    assert not incomplete
+    assert _is_masked(source, spans, "FakeAgent.new")
+    assert _is_masked(source, spans, "AnotherFake.new")
+    assert _is_masked(source, spans, "FakeOne.new")
+    assert _is_masked(source, spans, "FakeTwo.new")
+    assert _is_unmasked(source, spans, "LiveInDef.new")
+    assert _is_unmasked(source, spans, "LiveAfter.new")
