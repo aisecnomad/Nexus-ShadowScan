@@ -311,3 +311,42 @@ def test_report_commands_report_excessive_nesting_safely(tmp_path, command):
     )
     result = CliRunner().invoke(main, args)
     assert result.exit_code == 1 and "Error:" in result.output
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["permissions", "capabilities", "frameworks", "model_providers", "models", "tags"],
+)
+def test_comparison_and_drift_counts_reject_explicit_null_security_arrays(field):
+    from shadowscan.comparison import drift_counts
+
+    before, after = _scored_report(), _scored_report()
+    after["findings"][0][field] = None
+    with pytest.raises(ValueError, match="attributes"):
+        compare_reports(before, after)
+    with pytest.raises(ValueError, match="attributes"):
+        drift_counts(before, after)
+
+    # Absent keys remain valid and compare cleanly as empty arrays.
+    clean_before, clean_after = _scored_report(), _scored_report()
+    clean_before["findings"][0].pop(field, None)
+    clean_after["findings"][0].pop(field, None)
+    assert compare_reports(clean_before, clean_after)["comparable"] is True
+    assert drift_counts(clean_before, clean_after)["comparable"] is True
+
+
+def test_comparison_and_drift_counts_reject_explicit_null_risk_factors():
+    from shadowscan.comparison import drift_counts
+
+    before, after = _scored_report(), _scored_report()
+    after["findings"][0]["risk"]["factors"] = None
+    with pytest.raises(ValueError, match="risk factors"):
+        compare_reports(before, after)
+    with pytest.raises(ValueError, match="risk factors"):
+        drift_counts(before, after)
+
+    clean_before, clean_after = _scored_report(), _scored_report()
+    clean_before["findings"][0]["risk"].pop("factors", None)
+    clean_after["findings"][0]["risk"].pop("factors", None)
+    assert compare_reports(clean_before, clean_after)["comparable"] is True
+    assert drift_counts(clean_before, clean_after)["comparable"] is True

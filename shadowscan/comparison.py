@@ -724,6 +724,7 @@ def _findings(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
 _AUTONOMY_STATE_KEYS: tuple[tuple[str, str], ...] = tuple(
     (field, field.rpartition(".")[2]) for field in _AUTONOMY_FIELDS
 )
+_MISSING = object()
 
 
 def _substantive_state(finding: dict[str, Any]) -> dict[str, Any]:
@@ -745,19 +746,21 @@ def _substantive_state(finding: dict[str, Any]) -> dict[str, Any]:
         "risk.level": risk["level"],
     }
     for key in ("permissions", "capabilities", "frameworks", "model_providers", "models", "tags"):
-        values = finding.get(key)
-        if values is None or values == []:
+        values = finding.get(key, _MISSING)
+        if values is _MISSING:
             state[key] = []
         elif isinstance(values, list) and all(isinstance(value, str) for value in values):
-            state[key] = sorted(set(values))
+            state[key] = sorted(set(values)) if values else []
         else:
             raise ValueError("finding security attributes must be arrays of strings")
-    factors = risk.get("factors")
-    if factors is None or factors == []:
+    factors = risk.get("factors", _MISSING)
+    if factors is _MISSING:
         state["risk.factors"] = []
     elif isinstance(factors, list) and all(isinstance(factor, dict) for factor in factors):
-        state["risk.factors"] = sorted(
-            {_canonical([factor.get("id"), factor.get("weight")]) for factor in factors}
+        state["risk.factors"] = (
+            sorted({_canonical([factor.get("id"), factor.get("weight")]) for factor in factors})
+            if factors
+            else []
         )
     else:
         raise ValueError("finding risk factors must be an array of objects")
