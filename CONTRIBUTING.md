@@ -125,7 +125,7 @@ changes only that module.
 Existing Make targets provide the next steps:
 
 ```bash
-make check-fast      # lint, format, types, validators, OCSF, complexity, secrets and policy; no tests
+make check-fast      # lint, format, types, validators, OCSF, complexity, lockfiles, secrets and policy; no tests
 make test-fast       # the suite without coverage or the slow timed sweeps (-m "not slow"); stops at the first failure
 make test            # full suite, serially, with line and branch coverage and the overall floor
 make test-parallel   # the same suite on pytest-xdist workers without coverage, as the untraced CI legs run it

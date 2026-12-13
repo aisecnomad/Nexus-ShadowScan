@@ -7,7 +7,6 @@ cannot fail would turn the fuzz job into a green light that means nothing.
 
 from __future__ import annotations
 
-import importlib
 import shlex
 import subprocess
 import sys
@@ -304,14 +303,7 @@ def test_a_violation_names_the_input_by_digest_and_never_quotes_it(monkeypatch: 
 def test_the_harness_says_how_to_install_the_engine_when_it_is_missing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    real = importlib.import_module
-
-    def without_atheris(name: str, *args: object) -> object:
-        if name == "atheris":
-            raise ModuleNotFoundError("No module named 'atheris'")
-        return real(name, *args)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(harness.importlib, "import_module", without_atheris)
+    monkeypatch.setitem(sys.modules, "atheris", None)
     with pytest.raises(SystemExit) as caught:
         harness.run("lexing")
     assert "requirements-fuzz.lock" in str(caught.value) and "--require-hashes" in str(caught.value)

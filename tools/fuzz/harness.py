@@ -18,7 +18,7 @@ import shlex
 import sys
 import tempfile
 from collections.abc import Sequence
-from typing import Final
+from typing import TYPE_CHECKING, Any, Final
 
 TARGET_NAMES: Final = ("redaction-text", "redaction-record", "lexing")
 
@@ -62,10 +62,13 @@ def command(target: str) -> str:
 
 def run(target: str, flags: Sequence[str] = ()) -> None:
     """Fuzz ``target``; this returns only when Atheris could not start."""
-    try:
-        atheris = importlib.import_module("atheris")
-    except ModuleNotFoundError:
-        raise SystemExit(INSTALL_HINT) from None
+    if not TYPE_CHECKING:
+        try:
+            import atheris
+        except ModuleNotFoundError:
+            raise SystemExit(INSTALL_HINT) from None
+    else:
+        atheris: Any = None
     # Only the scanner is instrumented: coverage of the standard library and of regex says nothing
     # about the scanner, and instrumenting them slows every execution.
     with atheris.instrument_imports(include=["shadowscan"]):

@@ -434,6 +434,12 @@ uv pip compile pyproject.toml --extra dev --universal --generate-hashes \
   --output-file requirements-ci.lock
 ```
 
+Or run `python -m tools.lockfiles refresh --lock ci` (or `--lock runtime`,
+`--lock docs`, `--lock all`), which executes the commands above while preserving
+each lock's reviewed comment header, then runs `python -m tools.lockfiles check`
+(`make lockfiles`, also run pre-install in CI) to verify version, specifier,
+pre-commit hook and SHA-256 digest parity across all combined locks.
+
 The current CI lock records the reviewed `uv` version in its header. Use a
 different resolver version only as an intentional toolchain change. Use
 `--upgrade` only for an intentional dependency refresh. Preserve each lock's
