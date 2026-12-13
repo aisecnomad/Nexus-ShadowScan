@@ -399,10 +399,11 @@ def _open_literal(
     close = opener + (prefix if language == "swift" and prefix.startswith("#") else "")
     interpolation = _literal_interpolation_token(quote, prefix, language, dialect)
     raw_jvm_triple = triple and dialect in {".kt", ".kts", ".scala"}
-    # Single-line Scala interpolated strings (including raw"..." and custom interpolators) still
-    # honor \" at lexing time per Scala Lexical Syntax §1.3.5; only triple-quoted strings are raw.
+    # Single-line Scala `raw"..."` honors `\"` and `\\` to protect the closing quote, but unlike
+    # `s"..."` does not treat `\$` as an escape (`\${expr}` still interpolates `expr`).
+    raw_scala_single = dialect == ".scala" and prefix == "raw" and not triple
     escaped = quote != "`" and not (
-        prefix == "r" or "@" in prefix or prefix.startswith("#") or raw_jvm_triple
+        prefix == "r" or "@" in prefix or prefix.startswith("#") or raw_jvm_triple or raw_scala_single
     )
     literal = _Literal(
         i,
@@ -687,7 +688,9 @@ class _SourceLexer:
                 return end
             if mode.verbatim and text.startswith('""', i) and mode.close == '"':
                 i += 2
-            elif mode.escaped and text[i] == "\\":
+            elif (mode.escaped and text[i] == "\\") or (
+                mode.interpolation == "$" and mode.close == '"' and text.startswith(('\\"', "\\\\"), i)
+            ):
                 i = min(size, i + 2)
             elif mode.close == "/" and mode.trailing_flags and text[i] in "[]":
                 mode.in_char_class = text[i] == "[" or (mode.in_char_class and text[i] != "]")
