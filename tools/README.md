@@ -14,9 +14,8 @@ These run in CI and in `make check`; see
 | Module | What it does | Run it with |
 |---|---|---|
 | [`check_secrets.py`](check_secrets.py) | Fails on credential-shaped values in tracked files; narrow exceptions live in [`secret_allowlist.json`](secret_allowlist.json), each bound to a path and a value digest | `make secrets` |
-| [`complexity_gate.py`](complexity_gate.py) | Fails when a function above ruff's `C901` limit of 20 or a `shadowscan` module above 2,000 lines grows past [`complexity_baseline.json`](complexity_baseline.json), or when that baseline allows more than the code has; `--update` lowers it, `--rebaseline` records a reviewed rise | `make complexity` |
+| [`complexity_gate.py`](complexity_gate.py) | Fails when a function above ruff's `C901` limit of 15 or a `shadowscan` module above 2,000 lines grows past [`complexity_baseline.json`](complexity_baseline.json), or when that baseline allows more than the code has; `--update` lowers it, `--rebaseline` records a reviewed rise | `make complexity` |
 | [`coverage_gate.py`](coverage_gate.py) | Fails when aggregate coverage hides a built-in connector module below its own floor | `make coverage-gate` |
-| [`complexity_gate.py`](complexity_gate.py) | Fails when a function is new above cyclomatic complexity 15 or above its allowance in [`complexity_baseline.json`](complexity_baseline.json), keyed by file and qualified name; `--update` records only decreases unless `--allow-increase` is passed too | `make complexity` |
 | [`test_annotations.py`](test_annotations.py) | Run by CI after a failed test step: turns the pytest JUnit reports into one error annotation per failing test (node id, file, line, exception type and the redacted first line of the message), so the checks API names each failing test | `python -m tools.test_annotations "$RUNNER_TEMP"/junit-*.xml` |
 | [`ocsf_schema.py`](ocsf_schema.py) | `--check` fails when the vendored OCSF Detection Finding requirements do not match the version the reporter emits; `--refresh` rewrites them from the live definition (needs network) | `make ocsf-schema` |
 | [`connector_reference.py`](connector_reference.py) | Renders [`docs/connectors/reference.md`](../docs/connectors/reference.md) from the connector classes | `make connector-reference` |
@@ -43,6 +42,8 @@ the companion checkout; the main scanner's regression corpora remain local.
 
 | Package | Question it answers | Entry point |
 |---|---|---|
+| [`benchmark_suite.py`](benchmark_suite.py) | Does the checkout match the pinned companion and corpus? | `python -m tools.benchmark_suite` |
+| [`benchmark_completion.py`](benchmark_completion.py) | Did all selected scans run, and did any previously complete input regress? | `python -m tools.benchmark_completion runs.json` |
 | [ShadowBench](https://github.com/aisecnomad/Nexus-ShadowBench/tree/main/tools/shadowbench) | All nine surfaces: generated cases and one authored organization | Companion README |
 | [Discovery](https://github.com/aisecnomad/Nexus-ShadowBench/tree/main/tools/discovery_benchmark) | Facts found in 87 pinned public repositories; the weekly workflow uses the companion pin | Companion README |
 | [Synthetic and sampled](https://github.com/aisecnomad/Nexus-ShadowBench/tree/main/tools/benchmark) | Generated repository, endpoint and network inputs, plus sampled real-world repositories | Historical source-checkout instructions |
@@ -55,6 +56,8 @@ GitHub or in a tenant.
 
 | Package | What it does | Documented in |
 |---|---|---|
+| [`refresh_ci_lock.py`](refresh_ci_lock.py) | Previews the development lock refresh and writes it only on request | [CONTRIBUTING.md](../CONTRIBUTING.md) |
+| [`interop.py`](interop.py) | Checks observed MCP tool definitions against a digest-pinned SymBiote baseline | [Integration guide](../docs/integrations/symbiote.md) |
 | [`release/`](release/) | Binds a release candidate to successful CI with verifiable file hashes and checks the merge rules it was built under; never publishes | [docs/operations/publishing.md](../docs/operations/publishing.md) |
 | [`governance/`](governance/), [`governance_check.py`](governance_check.py) | Prepares and audits the `main` rulesets against the committed merge policy | [docs/operations/merge-policy.md](../docs/operations/merge-policy.md) |
 | [`acceptance/`](acceptance/README.md) | Checks a deployment evidence packet against a policy chosen before evaluation | [its README](acceptance/README.md) |

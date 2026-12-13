@@ -49,7 +49,7 @@ labels. Do not combine these populations into a field score.
 
 ## Read-only canary validation
 
-AWS and Slack runners support live collection, explicit account/workspace scope,
+AWS, Entra and Slack runners support live collection, explicit scope,
 independently attested positive and benign controls, exact resource selectors,
 complete-coverage assertions and separate permission-denied controls. They do not
 provision resources, change permissions or invoke models. Receipts identify the
@@ -63,7 +63,7 @@ credentials returns `LIVE_NOT_RUN` and cannot produce live acceptance.
 **Live tenant canaries were not run.** Approved tenant credentials and independently
 reviewed real resource controls were unavailable. Production acceptance still
 requires the complete and restricted-identity runs in [canaries.md](canaries.md).
-AWS and Slack acceptance does not validate other connector families or establish
+Acceptance for these providers does not validate other connector families or establish
 estate-wide recall. Review the exact commit's CI results and complete tenant
 acceptance before enabling enforcement.
 

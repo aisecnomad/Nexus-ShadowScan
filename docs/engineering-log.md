@@ -13,6 +13,41 @@ Counts and figures quoted in an entry are those of its date.
 
 ## Unreleased
 
+### Collection, evaluation and release review (December 13)
+
+- The code connector associates an exact local MCP reference with an already
+  parsed, in-scope configuration. The reference cannot add a read or extend
+  the scan root. Client attribution is recorded as metadata. C# raw strings
+  respect the delimiter width and interpolation prefix. On the pinned
+  gpt-researcher and semantic-kernel inputs these changes preserved all 25
+  previously reported IDs while restoring completion within the existing
+  budget. One budgeted gap remained on each input. Missing submodules,
+  ambiguous data and exceeded budgets still count against coverage.
+- Model selectors now recognize literal Dify workflow choices and qualified
+  Mistral, DeepSeek and Cohere identifiers. The authored examples exercise
+  both intended matches and unrelated configuration. Python tool attribution
+  now separates scope traversal from binding resolution. The complexity
+  score for `python_tool_regions` fell from 127 to 7. The baseline also
+  records a smaller Entra module after extracting record parsing.
+- An Entra blueprint reference remains a provisional hint. GitHub application
+  slugs can provide explicit AI terms. Slack keeps broad access inventory by
+  default. Changing its optional focus filter changes collection scope, so
+  an omitted app cannot be inferred to have been removed.
+- The [benchmark check](evaluation.md) records absolute completion separately
+  from detection scores. The [canary verifier](canaries.md) checks one Entra
+  organization, three directory listings and different configured clients.
+  Holdout policies can require aggregate F1 alongside existing sample, error
+  and confidence budgets. No live tenant or independently labeled holdout
+  was used for these changes.
+- The [SymBiote comparison](integrations/symbiote.md) works offline against
+  a digest-pinned static MCP baseline. A weekly test installs both CLIs
+  in separate environments. Neither tool grants approvals in this check.
+- Refreshed the CI locks, matching build and docs pins, action references and
+  both Wolfi stages. Runtime dependency pins are unchanged. The production
+  [publishing workflow](operations/publishing.md) verifies an independent
+  account's declaration for the candidate and rechecks it before approval.
+  A maintainer must still inspect the retained review and confirm independence.
+
 ### Pinned MCP tool digests are compared at scan time (November 18)
 
 Issue #334 left two items after the AgentBOM inventory import: checking the MCP

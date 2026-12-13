@@ -8,6 +8,13 @@ explain operator migrations. Earlier per-change entries are preserved in the
 
 ## Unreleased
 
+- Code scans now resolve local plugin references and C# raw strings more
+  accurately. Provider, Entra and GitHub attribution changes can add findings.
+  Slack gains an optional AI filter. The development tools check benchmark
+  completeness, Entra receipt pairs, holdout F1 and SymBiote tool definitions.
+  Production PyPI publication requires a reviewer account and a declaration
+  for the exact commit. See the [rollout guide](https://github.com/aisecnomad/Nexus-ShadowScan/blob/main/docs/production.md).
+
 - An MCP tool definition is now compared with the digest an AgentBOM in the
   sanctioned inventory pins for it, so a tool rewritten after approval is
   flagged by one scan. `endpoint.mcp` tool findings gain
