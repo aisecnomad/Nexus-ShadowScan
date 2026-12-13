@@ -693,7 +693,7 @@ signatures:
       - type: model
         # mistral/ is the LiteLLM route; it must carry a Mistral id, so a bare
         # mistral/ path prefix does not match.
-        patterns: ['^(?:mistral-|mixtral-|codestral|ministral|pixtral|magistral|devstral|open-mistral|open-mixtral)', '^mistral/(?:open-)?(?:mistral|mixtral|codestral|ministral|pixtral|magistral|devstral)']
+        patterns: ['^(?:mistral-|mixtral-|codestral|ministral|pixtral|magistral|devstral|open-mistral|open-mixtral)', '^mistral/(?:open-)?(?:mistral|mixtral|codestral|ministral|pixtral|magistral|devstral)', '^(?:(?:us|eu|apac|global)\.)?mistral\.(?:mistral-(?:large|small)-\d{4}|mistral-7b-instruct|mixtral-8x7b-instruct)-v\d+:\d+$', '^mistral:mistral-(?:large|medium|small|7b)(?:-instruct|-latest|-\d{4})?$']
         weight: 0.8
 
   - id: provider.cohere
@@ -750,7 +750,7 @@ signatures:
         # The command family is command, command-r*, command-a*, command-light*
         # and command-nightly; the word command-line is not a model. cohere/ and
         # cohere_chat/ are the LiteLLM routes.
-        patterns: ['^command(?:$|-(?:r|a|light|nightly)(?![a-z]))', '^embed-(?:english|multilingual|v)', '^rerank-', '^cohere(?:_chat)?/(?:command|embed-|rerank-)']
+        patterns: ['^command(?:$|-(?:r|a|light|nightly)(?![a-z]))', '^embed-(?:english|multilingual|v)', '^rerank-', '^cohere(?:_chat)?/(?:command|embed-|rerank-)', '^cohere:command(?:-r(?:-plus)?|-light|-nightly)?$']
         weight: 0.8
 
   - id: provider.groq
@@ -1160,7 +1160,7 @@ signatures:
         weight: 0.9
       - type: model
         # deepseek/ is the LiteLLM route.
-        patterns: ['^deepseek-(?:[a-z0-9-]|\.\d)+(?:[:@][a-z0-9.-]+)?$', '^deepseek-ai/[A-Za-z0-9](?:[A-Za-z0-9/_:@-]|\.\d)*$', '^deepseek/deepseek-']
+        patterns: ['^deepseek-(?:[a-z0-9-]|\.\d)+(?:[:@][a-z0-9.-]+)?$', '^deepseek-ai/[A-Za-z0-9](?:[A-Za-z0-9/_:@-]|\.\d)*$', '^deepseek/deepseek-', '^(?:(?:us|eu|apac|global)\.)?deepseek\.r1-v\d+:\d+$']
         weight: 0.7
 
   - id: provider.perplexity

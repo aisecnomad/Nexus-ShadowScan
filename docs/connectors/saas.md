@@ -43,6 +43,22 @@ rule pack's `client_id` signal can bind a reviewed Slack app. AI meeting
 note-takers include Wudpecker and Tactiq by name and by their `wudpecker.io`
 and `tactiq.io` homepage domains.
 
+The default inventory includes ordinary app permissions. Set `ai_focused: true`
+on this connector to narrow that inventory after collection. This filter can
+hide a data-access risk or an internal AI app with a generic name. Keep the
+default for an access review.
+
+The focused view can omit an app only when its scopes are limited to
+`app_mentions:read`, `channels:history`, `channels:read`, `chat:write`, `commands`,
+`files:read`, `im:history`, `im:read`, `reactions:read`, `reactions:write`,
+`users:read` and `users:read.email`. It preserves previously reported requests,
+restrictions, privileged or unknown scopes, policy matches beyond ordinary data
+access, product and provider hints, and specific AI language such as `LLM`.
+Words like `agent`, `assistant` and `bot` alone do not preserve a routine app.
+Both modes validate the full collection and report incomplete coverage. Changing
+this option changes the offline comparison scope. A missing finding across
+different scopes is `unknown` and cannot count as resolved.
+
 ## `saas.microsoft-teams`
 Graph app catalog (custom apps with bot definitions and RSC permissions) and
 installed apps per team (capped by `max_teams`).
@@ -67,7 +83,9 @@ value was observed; otherwise they are `null`.
 Org installations with permissions and repository selection (AI reviewers,
 coding agents), Copilot billing/seat settings, fine-grained PATs approved for
 the org. An installation is reported when it matches an AI signature or has an
-AI-like name; write access alone does not make an app an agent. Set
+AI-like name. A complete `ai` word in a hyphenated or underscored slug, such
+as `docs-ai-checker`, is a weak name hint at most. The letters inside `mail` or
+`maintainer` do not count. Write access alone does not make an app an agent. Set
 `include_unrecognized_apps: true` to also report other write-capable apps,
 tagged `unrecognized-app` and capped at possible confidence. `workflows` or
 `actions` write access implies `code-exec`; contents and pull-request writes

@@ -34,6 +34,7 @@ SCHEMA = "shadowscan.tenant-canary/v1"
 REPORT_SCHEMA = "shadowscan.tenant-canary-report/v1"
 ROOT = Path(__file__).resolve().parents[2]
 _ENV = re.compile(r"\$\{[A-Z][A-Z0-9_]*\}")
+_RESOURCE_PREFIX = {"identity.entra": "entra:sp:", "saas.slack": "slack:app:", "cloud.aws": ""}
 _CONTROL_IDENTITIES = {
     "cloud.aws": {
         "lambda": "FunctionArn",
@@ -43,6 +44,7 @@ _CONTROL_IDENTITIES = {
         "sagemaker-endpoint": "EndpointArn",
         "state-machine": "stateMachineArn",
     },
+    "identity.entra": {"servicePrincipal": "id"},
     "saas.slack": {
         "approved_app": "app.id",
         "restricted_app": "app.id",
@@ -51,6 +53,12 @@ _CONTROL_IDENTITIES = {
     },
 }
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,100}")
+ENTRA_ID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
+_ENTRA_LISTINGS = {"/v1.0/servicePrincipals", "/v1.0/oauth2PermissionGrants", "/v1.0/applications"}
+_ENTRA_DENIED = re.compile(
+    r"identity\.entra: collection incomplete for /(?:servicePrincipals|oauth2PermissionGrants|applications)"
+    r" \(HTTP 403\)"
+)
 _DENIED = re.compile(
     r"(?:cloud\.aws: [a-z_]+ collection failed \(access denied "
     r"\((?:AccessDenied|AccessDeniedException|UnauthorizedOperation)\)\)"
@@ -126,17 +134,30 @@ def validate(config: dict[str, Any]) -> None:
     connector = config["connector"]
     _keys(
         connector,
-        {"name", "input", "token", "regions", "services", "account_id", "team_id"},
+        {
+            "name",
+            "input",
+            "token",
+            "regions",
+            "services",
+            "account_id",
+            "team_id",
+            "tenant_id",
+            "client_id",
+            "client_secret",
+        },
         {"name"},
         "connector",
     )
     name = connector["name"]
     _require(
-        isinstance(name, str) and name in {"cloud.aws", "saas.slack"},
-        "only audited AWS and Slack collectors are enabled",
+        isinstance(name, str) and name in _CONTROL_IDENTITIES,
+        "unsupported tenant canary connector",
     )
     scope = config["scope"]
     _validate_scope(name, connector, scope)
+    if name == "identity.entra":
+        _require(config["mode"] == "live", "Entra requires a verified Graph organization")
     if config["mode"] == "live":
         _require("input" not in connector, "live canaries forbid replay inputs")
         if name == "saas.slack":
@@ -193,6 +214,21 @@ def _validate_scope(name: str, connector: Any, scope: Any) -> None:
         )
         for key in ("account_id", "regions", "services"):
             _require(connector.get(key) == scope[key], "connector and approved AWS scope must agree")
+    elif name == "identity.entra":
+        _keys(scope, {"tenant_id"}, {"tenant_id"}, "Entra scope")
+        fields = {"name", "tenant_id", "client_id", "client_secret"}
+        _keys(connector, fields, fields, "Entra connector")
+        _require(connector["tenant_id"] == scope["tenant_id"], "connector and approved tenant must agree")
+        for field in ("tenant_id", "client_id"):
+            _require(
+                isinstance(connector[field], str) and bool(ENTRA_ID.fullmatch(connector[field])),
+                "Entra tenant and client IDs must be lowercase GUIDs",
+            )
+        secret = connector["client_secret"]
+        _require(
+            isinstance(secret, str) and bool(_ENV.fullmatch(secret)),
+            "Entra client secret requires an environment reference",
+        )
     else:
         _keys(scope, {"team_id"}, {"team_id"}, "Slack scope")
         _require(
@@ -205,6 +241,10 @@ def _validate_scope(name: str, connector: Any, scope: Any) -> None:
         _require(
             connector.get("team_id") == scope["team_id"], "connector and approved Slack workspace must agree"
         )
+
+
+def _resource(connector: str, identifier: str) -> str:
+    return _RESOURCE_PREFIX[connector] + identifier
 
 
 def _validate_control(control: Any, name: str, scope: Any, ids: set[str], resources: set[str]) -> None:
@@ -238,7 +278,9 @@ def _validate_control(control: Any, name: str, scope: Any, ids: set[str], resour
         identity_key is not None and identity_key in record,
         "control requires a supported object kind and its exact canonical identity field",
     )
-    expected_resource = record[identity_key] if name == "cloud.aws" else f"slack:app:{record[identity_key]}"
+    if name == "identity.entra":
+        _require(bool(ENTRA_ID.fullmatch(record[identity_key])), "expected a service principal object ID")
+    expected_resource = _resource(name, record[identity_key])
     _require(
         finding["resource"] == expected_resource,
         "record selector identity and expected finding resource must identify the same object",
@@ -298,6 +340,11 @@ def _preflight(config: dict[str, Any]) -> str | None:
             return "ambient_endpoint_override_forbidden"
         if not all(os.environ.get(key) for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY")):
             return "explicit_aws_credentials_missing"
+    elif config["connector"]["name"] == "identity.entra":
+        if os.environ.get("GRAPH_ACCESS_TOKEN"):
+            return "ambient_graph_token_forbidden"
+        if not os.environ.get(config["connector"]["client_secret"][2:-1], "").strip():
+            return "explicit_entra_credential_missing"
     else:
         name = config["connector"]["token"][2:-1]
         if not os.environ.get(name):
@@ -318,10 +365,56 @@ def _match(record: dict[str, Any], selector: dict[str, Any]) -> bool:
     return all(_path_value(record, key) == value for key, value in selector.items())
 
 
-def evaluate(config: dict[str, Any], result: ScanResult, records: list[dict[str, Any]]) -> dict[str, Any]:
-    """Assertions are identical for replay and live; provenance remains distinct."""
+def valid_entra_listings(listings: Any, *, complete: bool) -> bool:
+    """Require a classified outcome for each fixed Graph listing in the receipt."""
+    if not isinstance(listings, dict) or listings.keys() != _ENTRA_LISTINGS:
+        return False
+    if not all(value in ("ok", "denied") for value in listings.values()):
+        return False
+    return ("denied" not in listings.values()) is complete
+
+
+def _entra_scope(config: dict[str, Any], result: ScanResult) -> dict[str, Any]:
+    """Record only fixed Graph outcomes and a digest of the configured app identity."""
+    tenant = config["scope"]["tenant_id"]
+    complete = config["expectation"] == "complete"
+    report: dict[str, Any] = {"scope_verified": False, "observed_scope_ids": []}
+    live = (result.collection_scope or {}).get("live")
+    if not isinstance(live, list) or len(live) != 1 or not isinstance(live[0], dict):
+        return report
+    evidence = live[0]
+    expected = {"provider": "entra", "kind": "tenant", "id": tenant, "verified_by": "graph:GET /organization"}
+    if evidence.get("connector") != "identity.entra" or evidence.get("principal") != expected:
+        return report
+    report["observed_scope_ids"] = [tenant]
+    operations = evidence.get("operations")
+    if not isinstance(operations, list) or len(operations) != len(_ENTRA_LISTINGS):
+        return report
+    listings = {
+        op["operation"]: op.get("outcome")
+        for op in operations
+        if isinstance(op, dict) and op.get("service") == "graph" and isinstance(op.get("operation"), str)
+    }
+    if not valid_entra_listings(listings, complete=complete):
+        return report
+    # Bind the two runs to their explicit app-only configurations. This does
+    # not authenticate a principal, and never uses a secret or token as input.
+    identity = f"{tenant}:{config['connector']['client_id']}".encode("ascii")
+    report["entra"] = {"configured_client_sha256": hashlib.sha256(identity).hexdigest(), "listings": listings}
+    report["scope_verified"] = evidence.get("complete") is complete and all(
+        f.account == tenant for f in result.findings
+    )
+    return report
+
+
+def _observed_scope(
+    config: dict[str, Any], result: ScanResult, records: list[dict[str, Any]]
+) -> dict[str, Any]:
     scope = config["scope"]
-    aws = config["connector"]["name"] == "cloud.aws"
+    name = config["connector"]["name"]
+    if name == "identity.entra":
+        return _entra_scope(config, result)
+    aws = name == "cloud.aws"
     identity = [r for r in records if r.get("_kind") == ("account" if aws else "team")]
     expected_id = scope["account_id"] if aws else scope["team_id"]
     observed_ids = [r.get("account" if aws else "id") for r in identity]
@@ -332,6 +425,14 @@ def evaluate(config: dict[str, Any], result: ScanResult, records: list[dict[str,
             _strings(r.get("regions")) and set(r["regions"]) == set(scope["regions"]) for r in identity
         )
         scope_ok = scope_ok and all(not f.region or f.region in scope["regions"] for f in result.findings)
+    return {"scope_verified": scope_ok, "observed_scope_ids": observed_ids}
+
+
+def evaluate(config: dict[str, Any], result: ScanResult, records: list[dict[str, Any]]) -> dict[str, Any]:
+    """Assertions are identical for replay and live; provenance remains distinct."""
+    name = config["connector"]["name"]
+    scope = _observed_scope(config, result, records)
+    scope_ok = scope["scope_verified"]
     # Each control declares an exact canonical resource. Restrict selector
     # checks to that resource rather than rescan a whole tenant per control.
     # Verification runs after the engine's collection deadline, so quadratic
@@ -345,7 +446,7 @@ def evaluate(config: dict[str, Any], result: ScanResult, records: list[dict[str,
         identifier = _path_value(record, identity_key) if identity_key else None
         if not isinstance(identifier, str):
             continue
-        resource = identifier if aws else f"slack:app:{identifier}"
+        resource = _resource(name, identifier)
         if resource in wanted:
             records_by_resource.setdefault(resource, []).append(record)
     findings_by_resource: dict[str, list[Finding]] = {}
@@ -374,18 +475,18 @@ def evaluate(config: dict[str, Any], result: ScanResult, records: list[dict[str,
             }
         )
     diagnostics = [message for stats in result.stats for message in (*stats.errors, *stats.warnings)]
-    denied = any(_DENIED.fullmatch(message) for message in diagnostics)
+    classification = _ENTRA_DENIED if name == "identity.entra" else _DENIED
+    denied = any(classification.fullmatch(message) for message in diagnostics)
     if config["expectation"] == "permission-denied":
         # Every failure must be a classified permission denial. A wrong token,
         # timeout, malformed response or unrelated error cannot satisfy this.
-        valid_denial = bool(diagnostics) and all(_DENIED.fullmatch(message) for message in diagnostics)
+        valid_denial = bool(diagnostics) and all(classification.fullmatch(message) for message in diagnostics)
         passed = scope_ok and not result.complete and denied and valid_denial
     else:
         passed = scope_ok and result.complete and all(c["passed"] for c in control_reports)
     return {
         "passed": passed,
-        "scope_verified": scope_ok,
-        "observed_scope_ids": observed_ids,
+        **scope,
         "collection_complete": result.complete,
         "classified_permission_denial": denied,
         "objects_examined": sum(stats.objects_examined for stats in result.stats),
@@ -462,6 +563,9 @@ def run(config: dict[str, Any]) -> dict[str, Any]:
         return result_report
     settings = expand_env(dict(config["connector"]))
     name = settings.pop("name")
+    if name == "identity.entra":
+        # Prevent ambient fallback even if the environment changes after preflight.
+        settings.update(auth_mode="app-only", access_token="")
     # Engine and built-in connector safety options cannot be overridden by input.
     with tempfile.TemporaryDirectory(prefix="shadowscan-canary-") as unresolved:
         # The engine refuses a record dump directory that traverses a symbolic

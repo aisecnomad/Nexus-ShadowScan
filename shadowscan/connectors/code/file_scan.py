@@ -460,7 +460,7 @@ class FileScanner:
                 # A rule pack lists the names and hosts it detects. Its content
                 # is data, not usage or configuration of those products.
                 return
-            self._detect_mcp(file)
+            self._detect_mcp(scan, file)
 
             # 2. manifests (dependencies, images, env names, IaC types)
             self._scan_manifest(scan, file)
@@ -948,7 +948,7 @@ class FileScanner:
             self._record(file.proj, m, file.rel, None)
         self._record_secret_limit(scan.secrets_limited, file.rel, limited)
 
-    def _detect_mcp(self, file: _SourceFile) -> None:
+    def _detect_mcp(self, scan: _ScanState, file: _SourceFile) -> None:
         """Parse an MCP client/server configuration.
 
         A server that declares itself disabled is still a configured server: the flag
@@ -966,7 +966,7 @@ class FileScanner:
         self.walker._content_mcp = file.is_mcp
         if file.is_mcp:
             mcp_errors: list[str] = []
-            file.mcp_servers = _parse_mcp_servers(file.rel, file.text, mcp_errors, document)
+            file.mcp_servers = scan.mcp_plugins.parse(file, document, mcp_errors, scan.base)
             # An MCP configuration is reported at full weight in test code, so its defects are gaps there.
             self._declaration_errors(
                 file,

@@ -1,0 +1,15 @@
+{"hostIdentifier":"lab","columns":{"pid":"101","name":"crewai","path":"/venv/bin/crewai","cmdline":"crewai run"}}
+{"hostIdentifier":"lab","columns":{"pid":"102","name":"langgraph","cmdline":"langgraph dev --port 2024"}}
+{"pid":103,"argv":["open-webui","serve","--port","3000"]}
+{"pid":104,"argv":["/venv/bin/vllm","serve","example/local-model"]}
+{"pid":105,"argv":["text-generation-launcher","--model-id=example/local-model"]}
+{"pid":106,"path":"/usr/lib/claude-desktop/claude-desktop"}
+{"pid":107,"path":"/opt/LM Studio/lm-studio"}
+{"pid":108,"argv":["python","-m","jan_server"]}
+{"pid":109,"argv":["node","--no-warnings","/opt/node_modules/@github/copilot/index.js"]}
+{"pid":110,"argv":["python3.13","-B","/private/lab/chat.py","--model=gpt-4.1-mini","--prompt","example-private-text"]}
+{"pid":111,"cmdline":"python /private/lab/summarize.py --model gpt-4o"}
+{"pid":112,"cmdline":"gemini balances --account sample"}
+{"pid":113,"cmdline":"gemini -p balances"}
+{"pid":114,"cmdline":"python /venv/bin/vllm serve example/local-model"}
+{"pid":115,"cmdline":"npx -y @github/copilot"}

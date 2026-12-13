@@ -242,11 +242,6 @@ release-evidence tests record the version of the `build` frontend, which only
 `requirements-build.lock` provides. Offline fixtures cover the
 cloud connectors; do not commit live tenant exports.
 
-Dependabot updates the version ranges in `pyproject.toml` and the reviewed
-inputs in `requirements-ci-constraints.txt`, not the hash locks. Refresh the locks by hand as described in
-[docs/production.md](docs/production.md); the weekly `audit.yml` workflow
-re-audits every lock between commits.
-
 Do not commit private adjudicated evaluation corpora.
 
 The secret-pattern gate runs in CI, in `make check` and in the pre-commit hook.
@@ -266,6 +261,40 @@ The script validates every entry, including during partial pre-commit runs,
 and fails on malformed, duplicate or stale approvals. Remove entries when their
 fixture is removed. The bounded pattern check does not establish that the
 repository contains no secrets.
+
+## Refreshing CI dependency pins
+
+Dependabot proposes changes to `requirements-ci-constraints.txt`. Review those
+exact versions first. For a Ruff or mypy update, verify the matching upstream
+hook tag and pin its full commit SHA and version comment in
+`.pre-commit-config.yaml`. The refresh command checks the comment and leaves
+the commit selection to the reviewer.
+
+Use Python 3.12 with the `uv` version recorded in the `requirements-ci.lock`
+header on your PATH. From a trusted checkout, preview the proposed diff
+before applying it. A preview exits 0 for no change, 1 for a diff and 2 on error.
+
+```bash
+python -m tools.refresh_ci_lock
+python -m tools.refresh_ci_lock --write
+python -m tools.refresh_ci_lock
+git diff -- requirements-ci-constraints.txt 'requirements*.lock' .pre-commit-config.yaml
+```
+
+The command uses universal `uv pip compile` resolution with source builds
+disabled. It updates existing CI pins, mirrors shared pins and hashes in the
+build and docs locks, and aligns the mypy hook's type stubs. Each lock keeps
+its own platform markers. The reviewed `packaging` pin supplies the version
+for both CI and the build lock. The command stops on a changed dependency set,
+a changed CI marker or new hashes for an unchanged CI version. For those
+changes, runtime updates or new build requirements, follow the full
+[regeneration procedure](docs/production.md).
+
+Review each changed release's hashes against its published artifacts. In a
+fresh virtual environment, run `make install`, `python -m pip check`,
+`make policy`, `make typecheck` and `make docs`. Submit the reviewed inputs and
+generated changes together and require the full CI matrix and dependency
+checks. The weekly `audit.yml` workflow rechecks all locks between commits.
 
 ## Pull requests
 

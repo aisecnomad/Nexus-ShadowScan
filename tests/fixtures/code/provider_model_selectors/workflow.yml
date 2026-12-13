@@ -1,0 +1,36 @@
+kind: app
+app:
+  mode: workflow
+workflow:
+  graph:
+    nodes:
+      - id: compose
+        data:
+          type: llm
+          model:
+            provider: bedrock
+            name: anthropic.claude-3-5-sonnet-20240620-v1:0
+          prompt_template:
+            - role: system
+              text: "Summarize the user's notes about deepseek-chat."
+      - id: followup
+        data:
+          type: agent
+          agent_parameters:
+            model:
+              type: constant
+              value:
+                type: model-selector
+                model_type: llm
+                provider: langgenius/openai/openai
+                model: gpt-4o-mini
+      - id: inactive
+        data:
+          type: llm
+          disabled: true
+          model:
+            provider: google
+            name: gemini-2.5-flash
+    edges:
+      - source: compose
+        target: followup

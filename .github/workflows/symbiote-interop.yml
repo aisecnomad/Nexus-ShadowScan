@@ -1,0 +1,45 @@
+name: SymBiote interoperability
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "43 6 * * 4"
+permissions:
+  contents: read
+jobs:
+  round-trip:
+    timeout-minutes: 15
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          path: scanner
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: aisecnomad/Nexus-Symbiote
+          ref: 76c28bebd417f8ea55000740bf7dd1e762b40a1a
+          persist-credentials: false
+          path: companion
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install each package with its own locked dependencies
+        run: |
+          set -euo pipefail
+          for package in scanner companion; do
+            python -m venv "$RUNNER_TEMP/$package"
+          done
+          "$RUNNER_TEMP/scanner/bin/python" -m pip install --require-hashes --only-binary=:all: \
+            -r scanner/requirements-ci.lock -r scanner/requirements-build.lock -r scanner/requirements.lock
+          "$RUNNER_TEMP/companion/bin/python" -m pip install --require-hashes --only-binary=:all: \
+            -r companion/requirements-action.lock
+          for package in scanner companion; do
+            "$RUNNER_TEMP/$package/bin/python" -m pip install --no-index --no-build-isolation --no-deps "./$package"
+            "$RUNNER_TEMP/$package/bin/python" -m pip check
+          done
+      - name: Compare tool definitions and verify the two directions of the handoff
+        working-directory: scanner
+        run: |
+          set -euo pipefail
+          export SHADOWSCAN_SYMBIOTE_BIN="$RUNNER_TEMP/companion/bin/nexus-symbiote"
+          "$RUNNER_TEMP/scanner/bin/python" -m pytest -q tests/test_symbiote_interop.py

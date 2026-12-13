@@ -26,6 +26,32 @@ paths can gain it. These are offline path observations, not proof of execution.
 
 ## Candidate usability and release-evidence changes
 
+For offline process inventories, review newly recognized server commands
+and model-argument observations separately. A process argument does not
+establish that a request succeeded or that the process acted autonomously.
+Reconcile Gemini CLI findings against the source export before treating a
+disappearance as remediation. Live process collection is unchanged.
+
+Before upgrading, compare a complete scan against the last reviewed baseline.
+Inspect newly attributed providers, Entra blueprint hints, GitHub applications
+and MCP plugin clients. Reconcile changed evidence before updating inventory.
+Keep Slack's default broad inventory for access review. If you enable
+`ai_focused`, start a separate baseline and retain the previous configuration
+and report for rollback. Changing focus alone cannot establish remediation.
+
+The [Entra canary](canaries.md) requires an approved app-only identity and
+a separate restricted client in the same tenant. Generate new receipt pairs
+after source or signature changes. The [acceptance policy](https://github.com/aisecnomad/Nexus-ShadowScan/blob/main/tools/acceptance/README.md)
+can freeze an aggregate `min_f1` before the holdout is opened. Neither the
+development benchmark nor a replay establishes production readiness.
+
+Before the next production package upload, configure the numeric GitHub
+account ID of the designated reviewer as `RELEASE_REVIEWER_ID`. Obtain a
+commit-specific declaration and supply its `review_comment_id` as described in
+[the publishing runbook](operations/publishing.md). Keep the private review
+record under access control. Evidence-only builds and TestPyPI rehearsals
+do not require the production declaration.
+
 The source branch adds [staged-file hooks and readiness checks](operations/code-precommit.md)
 and an [offline terminal report browser](operations/terminal-triage.md). A quick
 scan covers changed index blobs only. Do not use it to certify a whole repository

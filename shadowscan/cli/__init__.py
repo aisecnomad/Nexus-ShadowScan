@@ -192,7 +192,7 @@ def _incomplete_remediation(reasons: dict[str, int]) -> str:
     """Give bounded, static advice for the largest reported gaps, without echoing source data."""
     advice = {
         "oversize-file": "review max_file_size or split large inputs",
-        "unresolved-link": "replace unresolved links with regular files inside the scan root",
+        "unresolved-link": "check missing submodule checkouts and unresolved links inside the scan root",
         "unparsed-input": "check input syntax and the expected export format",
         "sanitization-limit": "split oversized inputs; keep redaction enabled",
         "timeout": "narrow the scan roots or increase the bounded connector timeout",

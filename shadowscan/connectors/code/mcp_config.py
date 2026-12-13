@@ -17,7 +17,9 @@ import sys
 import tomllib
 from collections.abc import Callable
 from collections.abc import Set as AbstractSet
-from typing import Any, NamedTuple
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import yaml
 
@@ -27,6 +29,72 @@ from shadowscan.risk import _plaintext_scheme
 from shadowscan.utils.jsonc import load_json_lenient as _load_json_lenient
 from shadowscan.utils.redaction import REDACTED, sanitize
 from shadowscan.utils.safe_yaml import strict_bounded_safe_load
+
+if TYPE_CHECKING:
+    from shadowscan.connectors.code.scan_records import _SourceFile
+
+
+_PLUGIN_CLIENTS = {".codex-plugin": "OpenAI Codex", ".claude-plugin": "Claude Code"}
+
+
+def _plugin_document(file: _SourceFile, document: Any, base: Path | None) -> bool:
+    """Only literal regular-file paths and one unambiguous root table can form a plugin pair."""
+    if not file.structure_strict or file.nul_text is not None or base is None or file.path != base / file.rel:
+        return False
+    if not isinstance(document, dict) or "mcpServers" not in document:
+        return False
+    if any(key in document for key in ("servers", "mcp_servers", "mcp")) or _variant_server_key(document):
+        return False
+    # The holder walk stops at a root table. Check its siblings independently.
+    siblings = {key: value for key, value in document.items() if key != "mcpServers"}
+    holders, truncated = mcp_server_holders(siblings, first=True)
+    return not truncated and not holders
+
+
+@dataclass
+class PluginMcpReferences:
+    """Associate plugin manifests with MCP configurations already read by this root's walk.
+
+    A plugin's ``mcpServers`` can name a file instead of holding a server table.
+    Support precisely the conventional plugin-root ``./.mcp.json``. Never read
+    a path supplied by the manifest. Both files must independently reach
+    analysis in the same scan, in either order, before a reference is resolved.
+    """
+
+    references: dict[str, dict[str, str]] = field(default_factory=dict)
+    parsed: set[str] = field(default_factory=set)
+
+    def parse(
+        self, file: _SourceFile, document: Any, errors: list[str], base: Path | None
+    ) -> list[dict[str, Any]]:
+        if file.name == "plugin.json" and _plugin_document(file, document, base):
+            path = PurePosixPath(file.rel)
+            client = _PLUGIN_CLIENTS.get(path.parent.name)
+            name = document.get("name")
+            if client and isinstance(name, str) and name.strip() and document["mcpServers"] == "./.mcp.json":
+                target = (path.parent.parent / ".mcp.json").as_posix()
+                self.references.setdefault(target, {})[client] = file.rel
+                return []
+        servers = _parse_mcp_servers(file.rel, file.text, errors, document)
+        if (
+            file.name == ".mcp.json"
+            and servers
+            and not errors
+            and _plugin_document(file, document, base)
+            and isinstance(document["mcpServers"], dict)
+            and len(document["mcpServers"]) == len(servers)
+        ):
+            self.parsed.add(file.rel)
+        return servers
+
+    def bind(self, rel: str, metadata: dict[str, Any]) -> None:
+        """Resolve only after the target produced an MCP finding. Keep the server evidence once."""
+        if rel in self.parsed and rel in self.references:
+            clients = sorted(self.references.pop(rel))
+            metadata["plugin_clients"] = clients
+            # Prefer explicit declarations to the filename heuristic for .mcp.json.
+            if len(clients) == 1:
+                metadata["client"] = clients[0]
 
 
 def _mcp_client_for(rel: str) -> str:

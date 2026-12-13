@@ -63,6 +63,13 @@ from shadowscan.connectors.identity.common import (
     only_ai_name_hint,
     summarize_scopes,
 )
+from shadowscan.connectors.identity.entra_records import (
+    GRAPH_GUID,
+    agent_identity_details,
+    blueprint_hint,
+    infer_kind,
+    record_blueprint_hint,
+)
 from shadowscan.models import Evidence, Finding, Kind, Surface
 from shadowscan.registries import (
     LISTING_SCOPES,
@@ -102,7 +109,6 @@ FIRST_PARTY_OWNER = "f8cdef31-a31e-4b4a-93e4-5f571e91255a"  # Microsoft services
 MAX_CONFLICTING_SNAPSHOTS = 16
 MAX_CONFLICTING_EVIDENCE = 64
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}")
-_TENANT_ID = re.compile(r"[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}")
 # Live scope attestation: the Graph call that reports the token's tenant, and the per-object
 # detail listing, recorded by template and never fingerprinted.
 ORGANIZATION = "/organization"
@@ -440,7 +446,7 @@ class EntraConnector(BaseConnector):
         values = data.get("value") if isinstance(data, dict) else None
         single = values[0] if isinstance(values, list) and len(values) == 1 else None
         tenant = single.get("id") if isinstance(single, dict) else None
-        if not isinstance(tenant, str) or not _TENANT_ID.fullmatch(tenant):
+        if not isinstance(tenant, str) or not GRAPH_GUID.fullmatch(tenant):
             self.ctx.warn(
                 "identity.entra: the organization response does not name one tenant; live collection "
                 "scope not attested",
@@ -450,7 +456,7 @@ class EntraConnector(BaseConnector):
         tenant = tenant.lower()
         configured = self.tenant.strip().lower() if isinstance(self.tenant, str) else ""
         # A domain name in tenant_id cannot be compared; the reported tenant is attested.
-        if _TENANT_ID.fullmatch(configured) and configured != tenant:
+        if GRAPH_GUID.fullmatch(configured) and configured != tenant:
             raise ConnectorError("identity.entra: the authenticated tenant does not match tenant_id")
         if self._caller_scoped:
             # Delegated listings, and those of a pre-issued token that is not app-only, return what
@@ -525,10 +531,10 @@ class EntraConnector(BaseConnector):
             tenant = claims.get("tid")
             configured = account.strip().lower() if account else ""
             if isinstance(tenant, str) and tenant.strip():
-                if _TENANT_ID.fullmatch(configured) and tenant.lower() != configured:
+                if GRAPH_GUID.fullmatch(configured) and tenant.lower() != configured:
                     raise _tenant_mismatch("the access_token")
                 self._bound_tenant = tenant
-            elif _TENANT_ID.fullmatch(configured):
+            elif GRAPH_GUID.fullmatch(configured):
                 raise _tenant_mismatch("the access_token")
         if not _app_only(claims):
             self._caller_scoped = True
@@ -862,7 +868,24 @@ class EntraConnector(BaseConnector):
                 )
             elif kind == COVERAGE_KIND:
                 graph.coverage_markers.append(rec)
+        self._check_blueprint_projections(graph)
         return graph
+
+    def _check_blueprint_projections(self, graph: _GraphExport) -> None:
+        """A projected field cannot override, supply or contradict a binding's Agent ID record."""
+        for sp_id, sp in graph.sps.items():
+            if sp.get("agentIdentityBlueprintId") is None:
+                continue
+            projected = blueprint_hint(sp)
+            if projected is None:
+                graph.rejected = True
+                self.ctx.warn("identity.entra: malformed blueprint ID", reason="unparsed-input")
+                continue
+            typed = graph.agent_identities.get(sp_id, {}).get("agentIdentityBlueprintId")
+            if typed and typed.casefold() != projected:
+                graph.conflicting_sps.add(sp_id)
+                graph.conflicting_snapshots.setdefault(sp_id, [sp])
+                self.ctx.warn("identity.entra: conflicting blueprint IDs", reason="unparsed-input")
 
     def _add_unique(
         self,
@@ -1132,7 +1155,7 @@ class EntraConnector(BaseConnector):
             arrays=_ARRAY_FIELDS,
         ):
             return None
-        kind = rec.get("_kind") or _infer_kind(rec)
+        kind = rec.get("_kind") or infer_kind(rec)
         required = {
             "servicePrincipal": ("id",),
             "application": ("appId",),
@@ -1297,7 +1320,13 @@ class EntraConnector(BaseConnector):
                 if isinstance(role_id := r.get("appRoleId"), str) and role_id
             }
         )
-        machine = sp_type == "ManagedIdentity" or bool(app_perms) or agent_identity is not None
+        projected = blueprint_hint(sp) if agent_identity is None else None
+        machine = (
+            sp_type == "ManagedIdentity"
+            or bool(app_perms)
+            or agent_identity is not None
+            or projected is not None
+        )
         user_consented = bool(principals) or admin_consented
         kind = identity_kind_for(user_consented=user_consented, machine=machine)
         name = sp.get("displayName") or sp.get("appDisplayName") or sp.get("appId")
@@ -1336,6 +1365,7 @@ class EntraConnector(BaseConnector):
             return None
         if (
             not retained
+            and projected is None
             and not app_product_or_hint(f)
             and not delegated
             and not app_perms
@@ -1397,42 +1427,14 @@ class EntraConnector(BaseConnector):
             }
         )
         if agent_identity is not None:
-            self._agent_identity_details(f, agent_identity, name)
+            agent_identity_details(f, agent_identity, name)
+        elif projected is not None:
+            record_blueprint_hint(f, projected)
         if keep:
             f.metadata["registry_bound"] = True
         finalize(f, self.index)
         f.kind = kind
         return f
-
-    @staticmethod
-    def _agent_identity_details(f: Finding, identity: dict[str, Any], name: Any) -> None:
-        """Agent ID evidence, tag and metadata for a principal that is an agent identity."""
-        blueprint = identity.get("agentIdentityBlueprintId")
-        creator = identity.get("createdByAppId")
-        f.add_evidence(
-            Evidence(
-                signal="entra:agent-identity",
-                description=(
-                    f"Entra Agent ID agent identity '{name}' (blueprint appId {blueprint or 'unknown'}, "
-                    f"created by appId {creator or 'unknown'})"
-                ),
-                location=(
-                    "https://entra.microsoft.com/#view/Microsoft_AAD_IAM/ManagedAppMenuBlade/"
-                    f"~/Overview/objectId/{identity.get('id')}"
-                ),
-                weight=0.4,
-            )
-        )
-        f.add_tag("entra-agent-identity")
-        f.metadata.update(
-            {
-                "agent_identity": True,
-                "agent_identity_blueprint_id": blueprint,
-                "created_by_app_id": creator,
-                "disabled_by_microsoft_status": identity.get("disabledByMicrosoftStatus"),
-                "manager_applications": (identity.get("managerApplications") or [])[:10],
-            }
-        )
 
     def _app_registration_finding(
         self, app: dict[str, Any], sp: dict[str, Any] | None, graph: _GraphExport, *, keep: bool = False
@@ -2116,42 +2118,3 @@ def _agent_identity_snapshots(sp_id: str, graph: _GraphExport) -> list[dict[str,
         return graph.agent_identity_snapshots[sp_id]
     identity = graph.agent_identities.get(sp_id)
     return [identity] if identity is not None else []
-
-
-# Graph casts of the agent-related kinds; a record's @odata.type names its kind exactly.
-_ODATA_KINDS = {
-    "agentidentity": "agentIdentity",
-    "copilotpackage": "copilotPackage",
-    "copilotpackagedetail": "copilotPackage",
-    "agentinstance": "agentInstance",
-    "agentcardmanifest": "agentCardManifest",
-}
-
-
-def _infer_kind(rec: dict[str, Any]) -> str:
-    odata = str(rec.get("@odata.type", "")).lower()
-    cast = odata.rsplit(".", 1)[-1].lstrip("#")
-    if cast in _ODATA_KINDS:
-        return _ODATA_KINDS[cast]
-    if not odata:
-        # Shapes of untyped agent records. Agent identities also carry servicePrincipalType, and
-        # agent instances an agentIdentityBlueprintId, so these come before the older shapes.
-        if {"elementTypes", "supportedHosts", "isBlocked"} & rec.keys():
-            return "copilotPackage"
-        if {"preferredTransport", "agentUserId", "agentIdentityId"} & rec.keys():
-            return "agentInstance"
-        if {"protocolVersion", "skills"} <= rec.keys():
-            return "agentCardManifest"
-        if "agentIdentityBlueprintId" in rec:
-            return "agentIdentity"
-    if "serviceprincipal" in odata or "servicePrincipalType" in rec:
-        return "servicePrincipal"
-    if "permissiongrant" in odata or "consentType" in rec:
-        return "oauth2PermissionGrant"
-    if "approleassignment" in odata or "appRoleId" in rec:
-        return "appRoleAssignment"
-    if "application" in odata or "requiredResourceAccess" in rec or "passwordCredentials" in rec:
-        return "application"
-    if "roles" in rec and len(rec) == 1:
-        return "roleMap"
-    return "unknown"

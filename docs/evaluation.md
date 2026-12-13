@@ -53,6 +53,23 @@ unavailable, incomplete or unknown-coverage negatives are never labeled clean
 in REPORT.md. Re-score metrics when the gate reports missing status or
 completeness information.
 
+The workflow also writes `completion.json` from the raw commands. It checks
+the exact selected repository IDs against the pinned 87-repository corpus,
+including controls, and rejects any newly incomplete repository even if
+another recovers. The starting list comes from the
+[December 9 run](https://github.com/aisecnomad/Nexus-ShadowScan/actions/runs/48408445883).
+The two recovered repositories, `assafelovic__gpt-researcher` and
+`microsoft__semantic-kernel`, must now stay complete.
+
+From the scanner checkout, run
+`python -m tools.benchmark_completion /path/to/runs.json --require-target`
+to enforce at least 99% complete collection. This requires 87 of 87 at the
+current corpus size. The weekly check enforces regressions and reports the
+target separately. For a dispatched subset, supply the same `--repos` list.
+A subset cannot qualify for the full target. Exit 1 indicates a regression
+or unmet required target. Exit 2 indicates invalid evidence. A complete
+result can still contain explicitly budgeted omissions.
+
 ## ShadowBench: nine surfaces against other tools
 
 `benchmarks/shadowbench/` extends that comparison to every discovery surface
@@ -329,13 +346,18 @@ October fixes, failed two cases: the AI SDK 7 tool loop was missed and the
 rule repository was reported as LLM usage. Like the other authored suites, its
 scores describe these cases only, not field precision or recall.
 
-`tools/evaluation/benchmark_followup_corpus.json` holds 24 short synthetic
-cases (16 positives, 8 negatives) written from scratch, with AI assistance,
-after the October 2026 benchmark of ShadowScan 0.1.2 on 87 public
-repositories (122 misses and 23 false positives). Each case reproduces the
-shape behind one observed miss or false positive in a few small files; the
-labels are author-written reproductions of public-repository shapes, not
-copies of third-party code and not independent review. The negatives are a
+`tools/evaluation/benchmark_followup_corpus.json` holds 28 short synthetic
+cases (19 positives, 9 negatives) written from scratch with AI assistance.
+The December 2026 replay prompted four additions. Three require exact
+provider attribution for versioned Bedrock models, provider-qualified
+routes and a Dify workflow with an inactive alternative. The fourth rejects
+command names, filenames and dotted identifiers that resemble model names.
+The first 24 cases and their labels are unchanged. All labels in this suite
+are author-written and have no independent review.
+
+The original cases followed the October 2026 benchmark of ShadowScan 0.1.2 on
+87 public repositories (122 misses and 23 false positives). They reproduce
+observed patterns without copying third-party code. Negative checks cover a
 Rust rig service declaring a `ToolCallback` trait (never Spring AI), a test
 fixture and a code comment that only name `huggingface.co`, the
 `huggingface_hub` `InferenceClient` using the OpenAI-compatible call shape
@@ -570,7 +592,7 @@ multi-domain device identities. Device attribution requires its own labeled
 operational inputs.
 
 The automated [acceptance verifier](https://github.com/aisecnomad/Nexus-ShadowScan/blob/main/tools/acceptance/README.md) currently
-supports local-code, AWS and Slack scopes. Repository-level records from this
+supports local-code, AWS, Entra and Slack scopes. Repository-level records from this
 manual protocol cannot be converted into a passing receipt without the verifier's
 actual required artifacts. Use authorized [tenant canaries](canaries.md) for the
 supported providers; other connectors require their own reviewed validation.
@@ -678,11 +700,11 @@ the configured graph makes autonomous model decisions at runtime.
 
 ## Read-only tenant canary procedure
 
-Executable AWS and Slack live canaries, credential preflight, permission-denied
+Executable AWS, Entra and Slack live canaries, credential preflight, permission-denied
 controls and clearly separated offline replay checks are documented in
 [canaries.md](canaries.md). Replay or mocked transport success is never recorded
 as live tenant acceptance. Other connectors still require provider-specific
-canary acceptance; these two adapters do not validate the whole estate.
+canary acceptance. Each receipt applies only to its declared scope.
 
 Use distinct disposable, resource-limited workers: one for repository content,
 and others for credentialed cloud, identity, gateway or SaaS APIs. Give each

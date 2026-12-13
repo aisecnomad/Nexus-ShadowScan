@@ -21,9 +21,16 @@ from xml.parsers.expat import errors as expat_errors
 
 import yaml
 
+from shadowscan.connectors.code.model_identifiers import (
+    MAX_MODEL_LITERALS_PER_FILE,
+    MODEL_LITERAL_MAX_WEIGHT,
+    _has_model_stem,
+    _model_lookalike,
+)
 from shadowscan.connectors.lowcode.graph import (
     FLOWISE_AGENT_TYPES,
     MAX_GRAPH_DOCUMENTS,
+    MAX_GRAPH_NODES,
     N8N_AGENT_TYPES,
     analyze_workflow_graph,
     is_workflow_graph,
@@ -592,6 +599,90 @@ def _dify_signals(data: dict[str, Any]) -> Iterator[tuple[str, str]]:
             yield "platform.dify", declaration
 
 
+def _dify_agent_model(node: dict[str, Any]) -> Any:
+    """Only constant LLM model selectors identify a model in a Dify agent."""
+    params = node.get("agent_parameters")
+    selector = params.get("model") if isinstance(params, dict) else None
+    if not isinstance(selector, dict) or selector.get("type") != "constant":
+        return None
+    value = selector.get("value")
+    if (
+        not isinstance(value, dict)
+        or value.get("type") != "model-selector"
+        or value.get("model_type") != "llm"
+    ):
+        return None
+    return {"provider": value.get("provider"), "name": value.get("model")}
+
+
+def _dify_model_specs(data: dict[str, Any]) -> Iterator[Any]:
+    """Visit only model selections in the active mode of a recognized Dify app."""
+    if data["app"]["mode"] not in {"workflow", "advanced-chat"}:
+        config = data.get("model_config")
+        if isinstance(config, dict):
+            yield config.get("model")
+        return
+    workflow = data.get("workflow")
+    graph = workflow.get("graph") if isinstance(workflow, dict) else None
+    nodes = graph.get("nodes") if isinstance(graph, dict) else None
+    if not isinstance(nodes, list) or len(nodes) > MAX_GRAPH_NODES:
+        return  # graph analysis already reports an exceeded node budget
+    for node in _objects(nodes):
+        body = node.get("data")
+        if not isinstance(body, dict) or node.get("disabled", False) is not False:
+            continue
+        if body.get("disabled", False) is not False:
+            continue
+        if body.get("type") == "llm":
+            yield body.get("model")
+        elif body.get("type") == "agent":
+            yield _dify_agent_model(body)
+
+
+def _dify_model_id(spec: Any) -> str | None:
+    if not isinstance(spec, dict):
+        return None
+    name, provider = spec.get("name"), spec.get("provider")
+    if not isinstance(provider, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./-]{0,159}", provider):
+        return None
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{2,160}", name):
+        return None
+    return name if _has_model_stem(name) and not _model_lookalike(name.lower()) else None
+
+
+@dataclass
+class _DifyProviders:
+    """One projected provider signal per file, even across repeated YAML documents."""
+
+    models: set[str] = field(default_factory=set)
+    providers: set[str] = field(default_factory=set)
+    limited: bool = False
+
+    def collect(self, index: SignatureIndex, data: dict[str, Any], limits: list[str]) -> Iterator[Match]:
+        if self.limited:
+            return
+        for spec in _dify_model_specs(data):
+            name = _dify_model_id(spec)
+            if name is None or name in self.models:
+                continue
+            if len(self.models) >= MAX_MODEL_LITERALS_PER_FILE:
+                limits.append("Dify model selectors exceed the distinct model budget")
+                self.limited = True
+                return
+            self.models.add(name)
+            for match in index.match_model(name):
+                if match.signature.category != "provider" or match.signature_id in self.providers:
+                    continue
+                self.providers.add(match.signature_id)
+                # Keep the evidence structural. No caller-controlled field or
+                # fabricated line number belongs in the projected observation.
+                match.line = None
+                match.value = "Dify model selector"
+                match.weight = min(match.weight, MODEL_LITERAL_MAX_WEIGHT)
+                match.extra = {"structured_config": True, "verified_agent": False}
+                yield match
+
+
 def _workflow_step_signals(data: dict[str, Any]) -> Iterator[tuple[str, str]]:
     """Make blueprint modules, Workato recipe steps and Copilot Studio dialogs."""
     # Make blueprint modules are under flow[] (routes have nested flow[]).
@@ -825,6 +916,7 @@ def structured_code_matches(
     matches: list[Match] = []
     seen: dict[tuple[str, str], list[Match]] = {}
     graph_count = 0
+    dify = _DifyProviders()
     for data in documents:
         if not isinstance(data, dict):
             continue
@@ -851,16 +943,22 @@ def structured_code_matches(
             if key not in seen:
                 seen[key] = _matches(index, signature, projection)
                 matches.extend(seen[key])
+            if signature == "platform.dify" and seen[key] and graph_count <= MAX_GRAPH_DOCUMENTS:
+                matches.extend(dify.collect(index, data, limits))
             if graph is not None and signature == "platform." + graph.metadata["provider"]:
-                for match in seen[key]:
-                    existing = match.extra.get("workflow_graph")
-                    if existing is None:
-                        match.extra["workflow_graph"] = graph.metadata
-                    elif existing != graph.metadata:
-                        graphs = match.extra.setdefault("workflow_graphs", [existing])
-                        if graph.metadata not in graphs:
-                            graphs.append(graph.metadata)
+                _record_graph(seen[key], graph.metadata)
     return matches
+
+
+def _record_graph(matches: list[Match], metadata: dict[str, Any]) -> None:
+    for match in matches:
+        existing = match.extra.get("workflow_graph")
+        if existing is None:
+            match.extra["workflow_graph"] = metadata
+        elif existing != metadata:
+            graphs = match.extra.setdefault("workflow_graphs", [existing])
+            if metadata not in graphs:
+                graphs.append(metadata)
 
 
 # The structured formats a caller may hand over already parsed.

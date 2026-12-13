@@ -146,8 +146,8 @@ def test_benchmark_followup_corpus_is_authored_with_explicit_labels_and_no_waive
     assert meta["type"] == "synthetic" and "no copied third party code" in meta["provenance"].lower()
     assert "known_gap_policy" not in meta and not any(case.known_gap for case in cases)
     assert not any(case.source for case in cases)
-    assert len(cases) == 24
-    assert sum(case.present for case in cases) == 16 and sum(not case.present for case in cases) == 8
+    assert len(cases) == 28
+    assert sum(case.present for case in cases) == 19 and sum(not case.present for case in cases) == 9
     assert all(1 <= len(case.files) <= 3 for case in cases)
     # Every case labels what must or must not be reported, beyond the binary target.
     for case in cases:
@@ -177,7 +177,7 @@ def test_benchmark_followup_corpus_is_authored_with_explicit_labels_and_no_waive
 def test_benchmark_followup_corpus_passes_every_case():
     report = evaluate(DEFAULT_CORPUS.with_name("benchmark_followup_corpus.json"))
     assert report["passed"]
-    assert report["metrics"]["all"] | {"tp": 16, "fp": 0, "fn": 0, "tn": 8} == report["metrics"]["all"]
+    assert report["metrics"]["all"] | {"tp": 19, "fp": 0, "fn": 0, "tn": 9} == report["metrics"]["all"]
     gaps = report["known_gaps"]
     assert gaps["failing"] == [] and gaps["passing"] == [] and gaps["regressions"] == []
     assert all(row["correct"] for row in report["cases"])

@@ -163,7 +163,7 @@ from shadowscan.connectors.code.manifests import _pattern_timeout as _pattern_ti
 from shadowscan.connectors.code.manifests import is_manifest_name as is_manifest_name
 from shadowscan.connectors.code.manifests import manifest_comment_projection as manifest_comment_projection
 from shadowscan.connectors.code.manifests import parse_manifest as parse_manifest
-from shadowscan.connectors.code.mcp_config import DEFAULT_EXCLUDED_MCP_CONFIGS
+from shadowscan.connectors.code.mcp_config import DEFAULT_EXCLUDED_MCP_CONFIGS, PluginMcpReferences
 from shadowscan.connectors.code.mcp_config import _mcp_client_for as _mcp_client_for
 from shadowscan.connectors.code.mcp_config import _parse_mcp_servers as _parse_mcp_servers
 from shadowscan.connectors.code.mcp_tools import MCPToolLimitError as MCPToolLimitError
@@ -806,6 +806,7 @@ class _ScanState:
     secret_project: dict[str, str] = field(default_factory=dict)  # relpath -> project root
     # relpath, parsed servers
     mcp_files: list[tuple[str, list[dict[str, Any]]]] = field(default_factory=list)
+    mcp_plugins: PluginMcpReferences = field(default_factory=PluginMcpReferences)
     # relpath, text, kind, project root
     card_files: list[tuple[str, str, str, str]] = field(default_factory=list)
     workflow_files: dict[str, list[tuple[Match, str]]] = field(default_factory=dict)

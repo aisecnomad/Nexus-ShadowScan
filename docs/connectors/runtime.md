@@ -43,7 +43,8 @@ argument with spaces in `/proc/<pid>/cmdline`, so a first argument with
 whitespace is also read split into words, ahead of the arguments after it:
 a live `npm exec @modelcontextprotocol/server-github` is that MCP server.
 
-Arguments after a script or module, inline Python/Node code (`-c`, `--eval`,
+Apart from the offline model argument described below, arguments after a
+script or module, inline Python/Node code (`-c`, `--eval`,
 `npx --call`), and dependency options such as `--package`, `--from`, or
 `--require` do not identify a running tool. Launch options are read with each
 launcher's grammar: `--name=value` carries its own value, Deno permission flags
@@ -57,6 +58,33 @@ require additional source evidence and are not resolved from the process name.
 **Command lines never enter a finding.** They can carry credentials
 (`--api-key …`), so only the matched tool, the executable's base name and an
 MCP package name are kept.
+
+### Additional offline inventory evidence
+
+When `input` supplies a process inventory, the analyzer also recognizes these
+entry points. The live collector and its classifier are unchanged.
+
+| Evidence in the export | Interpretation |
+|---|---|
+| `crewai run`, `langgraph dev` or `up`, `vllm serve`, `open-webui serve` | The first subcommand must match. The analyzer also accepts Python launching the corresponding console script under `bin` or `Scripts`. |
+| `text-generation-launcher --model-id VALUE` | Text Generation Inference with a leading model ID option. |
+| A path ending in `/claude-desktop/claude-desktop` or `/LM Studio/lm-studio` | Linux desktop application. The executable name alone is insufficient for these forms. |
+| `python -m jan_server` | Jan server module. |
+| A Node entry script inside `node_modules/@github/copilot/` or the explicit `@github/copilot` command of a supported package runner | GitHub Copilot CLI. An installation, dependency option or mention in an argument is insufficient. |
+
+For Python scripts named `chat.py`, `complete.py`, `generate_text.py`, `infer.py`,
+`inference.py`, `summarise.py` or `summarize.py`, a leading `--model VALUE` or
+`--model=VALUE` can produce a `python-model-argument` inventory finding.
+The analyzer requires one exact ID from a small allowlist, such as `gpt-4o`
+or `gemini-2.5-pro`. It discards the script path and model value. This
+lower-weight evidence (0.5) establishes only that the process received a
+model argument. It cannot confirm a provider, a request, a loaded model or
+agent behavior. Generic API names such as `agent_api:app` are insufficient.
+
+To distinguish an exchange client from Gemini CLI, the analyzer excludes a
+direct `gemini balances`, `gemini orders` or `gemini trades` followed immediately
+by `--account` with a complete value. Ambiguous invocations, prompts, a cut
+account value and the explicitly scoped `@google/gemini-cli` remain visible.
 
 ### Input
 
@@ -102,7 +130,9 @@ what runs could depend on the arguments that were dropped: when no argument is
 left, or when a launcher's target was not among the leading arguments
 (`python -B ... -m` cut before its module, `npx --registry URL` cut before its
 package, or an exported `npx -y @modelcontextprotocol/s` whose cut final
-argument was npx's target). A program that is no launcher (a JVM or compiler
+argument was npx's target). The same applies when a cut hides the required
+offline subcommand or a qualifying script's leading model option or value.
+A program that is no launcher (a JVM or compiler
 with hundreds of options), or a launcher whose target was read before the
 dropped argument, is classified from its leading arguments and stays complete.
 One counted warning per scan reports the cut command lines and how many could

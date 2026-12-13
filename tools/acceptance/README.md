@@ -30,8 +30,13 @@ Every intended deployment must be named in `deployments`. Supported entries are:
 - `cloud.aws`: exact account, explicit regions and selected services, with one
   passing complete receipt and one passing permission-denied receipt.
 - `saas.slack`: exact immutable workspace ID, with the same receipt pair.
+- `identity.entra` uses an exact `tenant_id` scope and the same receipt pair.
+  Each Entra receipt must identify that single organization. The pair must
+  have different `entra.configured_client_sha256` values, computed over the
+  lowercase tenant GUID, a colon and the lowercase client GUID in ASCII.
+  The verifier checks the outcomes of all three baseline Graph listings.
 
-Other connector names are rejected. An AWS/Slack pass cannot cover Teams, Azure,
+Other connector names are rejected. A pass cannot cover Teams, Azure,
 GitHub, or any other connector by implication. AWS region/service lists must be
 sorted and contain no duplicates. Canary receipt scope must match the manifest
 exactly; generate the canary config with that same order. The tool does not inspect
@@ -95,6 +100,12 @@ The three-repository and two-negatives-per-positive rules apply to public or
 AI-labeled evaluation corpora, not to the private human holdout. Review source
 diversity and class balance explicitly, and choose stricter counts from the
 deployment population and risk.
+The optional aggregate `min_f1` policy accepts a number in `(0, 1]`.
+The example uses 0.98. The verifier derives F1 from the adjudicated case
+counts as `2 TP / (2 TP + FP + FN)` and reports it even when the threshold
+is omitted. A code fact score from the development benchmark cannot satisfy
+a holdout case threshold.
+
 Existing policies compare these **point estimates**. For enforcement decisions,
 also declare all three optional `min_precision_lower95`, `min_recall_lower95`,
 and `min_specificity_lower95` thresholds. Together they check the lower endpoints
