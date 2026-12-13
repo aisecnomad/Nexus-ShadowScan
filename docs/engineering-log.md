@@ -13,6 +13,25 @@ Counts and figures quoted in an entry are those of its date.
 
 ## Unreleased
 
+### Pre-install lockfile parity gate, Scorecard fuzzing detection and `codespell` hygiene (December 13)
+
+- **Lockfile parity gate.** `tools/lockfiles.py` (`make lockfiles`, also wired
+  pre-install into `.github/workflows/ci.yml`) checks `[build-system]` pins,
+  `requirements-ci-constraints.txt` pins, `pyproject.toml` dependency specifiers,
+  pairwise shared-package versions across `requirements*.lock`,
+  `.pre-commit-config.yaml` hook pins and SHA-256 hash coverage, and provides
+  `python -m tools.lockfiles refresh` to regenerate compiled locks without
+  stripping their comment headers.
+- **Scorecard fuzzing check and `codespell`.** `tools/fuzz/harness.py` now uses
+  a direct `import atheris` inside `run()` (guarded by `if not TYPE_CHECKING` so
+  `pyproject.toml` carries no reference to the Linux-only fuzzing engine) so
+  static OpenSSF Scorecard fuzzing checks detect the Atheris harness while
+  preserving lazy scanner instrumentation; all three Atheris targets
+  (`redaction-text`, `redaction-record`, `lexing`) passed live coverage-guided
+  libFuzzer runs cleanly. `[tool.codespell]` in `pyproject.toml` adds `whos`
+  (IPython `%whos` magic) and `exprots` (misspelled test path) so `codespell`
+  runs clean across the tree.
+
 ### Azure app settings and connector maintenance (December 13, #373)
 
 - Azure scans skip App Service settings unless an operator explicitly sets

@@ -135,6 +135,8 @@ jobs:
           missing = sorted(set(declared) - set(locked))
           assert not missing, f'requirements-build.lock is missing pyproject.toml build-system pins {missing} (locked: {locked})'
           PY
+      - name: Check lockfile parity across pyproject.toml, constraints and hash locks
+        run: python -m tools.lockfiles check
       - name: Install hash-locked build, runtime and development tools
         run: |
           # The runner's bootstrap pip verifies the pinned pip wheel before it

@@ -168,11 +168,12 @@ make signatures      # signature schema and regex validation
 make mappings        # threat and control mapping catalogs
 make ocsf-schema     # the vendored OCSF requirements match the reporter's version, as CI
 make complexity      # function and module size against tools/complexity_baseline.json; nothing may grow, as CI
+make lockfiles       # pyproject.toml, constraints, pre-commit and hash-lock version and digest parity, as CI
 make secrets         # fail on hardcoded credentials in tracked files, as CI
 make self-scan       # scan this checkout with ShadowScan itself; an incomplete scan (exit 3) fails, as CI
 make audit           # pip-audit on the environment and every hash lock, as CI (needs network)
 make evaluate        # every bundled detection corpus; reports go to a temporary directory
-make check           # exactly: lint format-check typecheck signatures mappings ocsf-schema complexity secrets self-scan audit test coverage-gate evaluate
+make check           # exactly: lint format-check typecheck signatures mappings ocsf-schema complexity lockfiles secrets self-scan audit test coverage-gate evaluate
 ```
 
 `make complexity` keeps the largest functions and modules from growing back; see
@@ -183,7 +184,7 @@ two repository test modules on their own, which `make test` also runs; use it
 after touching `.github/` or documentation. `make docs` builds the site with
 `mkdocs build --strict`, as CI's docs job does, into `site/`, which git ignores
 and `make self-scan` excludes. `make check-fast` runs lint,
-format, types, both validators, the OCSF and complexity checks, secrets and
+format, types, both validators, the OCSF, complexity and lockfile checks, secrets and
 policy in a minute or two, without the test suite, audit or evaluation.
 
 `make fuzz` is not a prerequisite of `make check` either: it fuzzes the redaction and

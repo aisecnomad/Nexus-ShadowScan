@@ -80,6 +80,10 @@ ocsf-schema: ## Check the vendored OCSF requirements match the reporter's versio
 complexity: ## Fail when a function or module grows past tools/complexity_baseline.json, or the baseline allows more than the code has, as CI does
 	python -m tools.complexity_gate
 
+.PHONY: lockfiles
+lockfiles: ## Check parity across pyproject.toml, requirements-ci-constraints.txt, pre-commit and hash locks
+	python -m tools.lockfiles check
+
 .PHONY: secrets
 secrets: ## Fail on hardcoded credentials in tracked files, as CI does
 	set -o pipefail; git ls-files -z | xargs -0 python tools/check_secrets.py
@@ -117,7 +121,7 @@ evaluate: ## Run the bundled detection regression corpora (reports go to a tempo
 
 .PHONY: check
 .NOTPARALLEL: check
-check: lint format-check typecheck signatures mappings ocsf-schema complexity secrets self-scan audit test coverage-gate evaluate ## Run local quality gates (CI also validates packaging and containers)
+check: lint format-check typecheck signatures mappings ocsf-schema complexity lockfiles secrets self-scan audit test coverage-gate evaluate ## Run local quality gates (CI also validates packaging and containers)
 	@echo "All checks passed."
 
 .PHONY: policy
@@ -125,7 +129,7 @@ policy: ## Check repository policy: action pins, permissions, links, anchors, Ma
 	python -m pytest -q tests/test_repository_policy.py tests/test_repository_consistency.py
 
 .PHONY: check-fast
-check-fast: lint format-check typecheck signatures mappings ocsf-schema complexity secrets policy ## Offline subset of check for a quick pre-push run (no tests, audit or evaluation)
+check-fast: lint format-check typecheck signatures mappings ocsf-schema complexity lockfiles secrets policy ## Offline subset of check for a quick pre-push run (no tests, audit or evaluation)
 
 # Not part of `check`: fuzzing has no end, and the engine (Atheris, Linux x86_64 only) comes from
 # requirements-fuzz.lock, which `make install` does not install. The Fuzz workflow runs the same

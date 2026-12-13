@@ -8,6 +8,12 @@ explain operator migrations. Earlier per-change entries are preserved in the
 
 ## Unreleased
 
+- `tools/lockfiles.py` (`make lockfiles`, also wired pre-install into CI) adds
+  cross-lock version, specifier, pre-commit hook and SHA-256 digest parity
+  verification alongside header-preserving `refresh`, `tools/fuzz/harness.py`
+  uses a direct `import atheris` for static OpenSSF Scorecard fuzzing detection,
+  and `[tool.codespell]` in `pyproject.toml` lists the IPython `%whos` magic and
+  the misspelled test path `exprots`.
 - Azure scans skip App Service settings by default. Set
   `include_app_settings: true` to inspect Web and Function App settings with
   `Microsoft.Web/sites/config/list/action`. The AWS collector and analyzer
