@@ -10,7 +10,7 @@ import hashlib
 import json
 import re
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import replace
 from itertools import islice
 from typing import Any, ClassVar
@@ -623,6 +623,55 @@ class HostConnector(_EndpointConnector):
             )
 
 
+def _mcp_tool_capabilities_from_name(name: str) -> list[str]:
+    words = set(re.findall(r"[a-z]+", name.casefold()))
+    capabilities: list[str] = []
+    if words & {"exec", "execute", "shell", "command", "terminal"}:
+        capabilities.append("code-exec")
+    if words & {"file", "read", "write", "directory", "filesystem"}:
+        capabilities.append("data-access")
+    if words & {"fetch", "http", "web", "search", "browser"}:
+        capabilities.append("browsing")
+    if words & {"slack", "email", "ticket", "issue", "send", "publish"}:
+        capabilities.append("saas-actions")
+    return capabilities
+
+
+def _attach_mcp_instruction_evidence(
+    finding: Finding, audit: Any, content_hits: Sequence[Any], terminal_escape: bool
+) -> None:
+    for indicator in audit.indicators:
+        finding.add_evidence(
+            Evidence(
+                signal=f"instruction:{indicator.rule}",
+                description=indicator.description,
+                location=f"description:{indicator.line}",
+                weight=0.0,
+                attributes={"category": "static-instruction-audit", "rule": indicator.rule},
+            )
+        )
+    for hit in content_hits:
+        finding.add_evidence(
+            Evidence(
+                signal=f"instruction:{hit.rule}",
+                description=hit.detail,
+                location=f"description:{hit.line}",
+                weight=0.0,
+                attributes={"category": "static-instruction-audit", "rule": hit.rule},
+            )
+        )
+    if terminal_escape:
+        finding.add_evidence(
+            Evidence(
+                signal="instruction:terminal-escape",
+                description="Tool description holds terminal control or concealing characters",
+                location="description",
+                weight=0.0,
+                attributes={"category": "static-instruction-audit", "rule": "terminal-escape"},
+            )
+        )
+
+
 class MCPInventoryConnector(_EndpointConnector):
     # Unlike its siblings this one does reach the network, probing the Agent
     # Card URLs it is given; without them it falls back to the inventory.
@@ -704,160 +753,157 @@ class MCPInventoryConnector(_EndpointConnector):
         server_tls: dict[str, bool] = {}
         staged: list[tuple[str, dict[str, Any]]] = []
         count = 0
-        limit_hit = False
         for record in records:
-            # Tool-list records have no discriminator; any record that names a
-            # type is a card or unsupported, never read as an MCP server.
             if "record_type" in record:
-                if record["record_type"] == a2a.RECORD_TYPE:
-                    card_finding = self._card_finding(record)
-                    if card_finding is not None:
-                        yield card_finding
-                else:
-                    self.ctx.warn("endpoint.mcp: unsupported record_type")
+                yield from self._handle_typed_mcp_record(record)
                 continue
-            server = self._text(record.get("server") or record.get("name") or record.get("url"))
-            if not server:
-                self.ctx.warn("endpoint.mcp: record has no server identifier")
-                continue
-            auth = record.get("auth") or record.get("auth_mode")
-            server_auth[server] = self._text(auth).casefold() if isinstance(auth, str) else ""
-            endpoint = self._text(record.get("url") or server).lower()
-            server_tls[server] = endpoint.startswith("https://")
-            tools = record.get("tools", [])
-            if not isinstance(tools, list):
-                self.ctx.warn("endpoint.mcp: malformed tools list")
-                continue
-            if len(tools) > _MAX_TOOLS:
-                self.ctx.warn("endpoint.mcp: tool limit reached")
-                tools = tools[:_MAX_TOOLS]
-            for tool in tools:
-                if not isinstance(tool, dict):
-                    self.ctx.warn("endpoint.mcp: malformed tool definition")
-                    continue
-                if count >= _MAX_TOOLS:
-                    self.ctx.warn("endpoint.mcp: aggregate tool limit reached")
-                    limit_hit = True
-                    break
-                count += 1
-                name = self._text(tool.get("name"))
-                if not name:
-                    self.ctx.warn("endpoint.mcp: tool has no valid name")
-                    continue
-                if name:
-                    names_by_server[server].add(name.casefold())
-                staged.append((server, tool))
+            count, limit_hit = self._stage_mcp_server_record(
+                record,
+                names_by_server=names_by_server,
+                server_auth=server_auth,
+                server_tls=server_tls,
+                staged=staged,
+                count=count,
+            )
             if limit_hit:
                 break
 
         for server, tool in staged:
-            name = self._text(tool.get("name")) or "unnamed-tool"
-            description = tool.get("description", "")
-            malformed_description = not isinstance(description, str)
-            if malformed_description:
-                description = ""
-            # A description is not a SKILL.md: a leading "---" is text, not front matter.
-            audit = audit_skill_text(description, front_matter=False, max_bytes=MAX_DESCRIPTION_BYTES)
-            if malformed_description:
-                audit = replace(
-                    audit, incomplete=True, limitations=(*audit.limitations, "Tool description is not text.")
-                )
-            if audit.incomplete:
-                self.ctx.warn("endpoint.mcp: tool description instruction audit incomplete")
-            content_hits = inspect_instruction_text(description)
-            # Terminal control characters (ESC sequences, a lone carriage
-            # return, C1 controls) can conceal or overwrite what an operator
-            # reads. Line breaks and tabs are ordinary formatting.
-            plain = description.replace("\r\n", "\n").replace("\n", "").replace("\t", "")
-            terminal_escape = any(ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F for ch in plain)
-            # Search the same window the instruction audit inspects, not a shorter prefix:
-            # padding ahead of an <IMPORTANT> block, a URL or a tool reference must not hide
-            # it. These patterns are linear, so a bounded window keeps the scan bounded; a
-            # description past the window already makes ``audit`` incomplete above.
-            desc = self._text(description, MAX_DESCRIPTION_BYTES)
-            tags: list[str] = []
-            if (
-                _POISONING.search(desc)
-                or _ZERO_WIDTH.search(desc)
-                or _TOOL_REF.search(desc)
-                or _HOST.search(desc)
-                or audit.indicators
-                or any(hit.rule != "invisible-characters" for hit in content_hits)
-                or terminal_escape
-            ):
-                tags.append("tool-poisoning")
-            for content_tag in dict.fromkeys(hit.tag for hit in content_hits):
-                if content_tag not in tags:
-                    tags.append(content_tag)
-            if any(name.casefold() in tools for other, tools in names_by_server.items() if other != server):
-                tags.append("tool-name-shadowing")
-            auth = self._text(tool.get("auth") or tool.get("auth_mode")).casefold()
-            auth = auth or server_auth.get(server, "")
-            if auth in {"", "none", "unauthenticated"}:
-                tags.append("unauthenticated-mcp")
-            words = set(re.findall(r"[a-z]+", name.casefold()))
-            capabilities = []
-            if words & {"exec", "execute", "shell", "command", "terminal"}:
-                capabilities.append("code-exec")
-            if words & {"file", "read", "write", "directory", "filesystem"}:
-                capabilities.append("data-access")
-            if words & {"fetch", "http", "web", "search", "browser"}:
-                capabilities.append("browsing")
-            if words & {"slack", "email", "ticket", "issue", "send", "publish"}:
-                capabilities.append("saas-actions")
-            finding = self._finding(
-                f"{server}/{name}",
-                "mcp-tool",
-                f"MCP tool {name} on {self._text(server)}",
-                kind=Kind.MCP_SERVER,
-                tags=tags,
-                capabilities=capabilities,
-                metadata={
-                    "server": server,
-                    "tool": name,
-                    "tool_definition_sha256": hashlib.sha256(
-                        json.dumps(tool, sort_keys=True, separators=(",", ":"), default=str).encode()
-                    ).hexdigest(),
-                    **_definition_fingerprint(tool),
-                    "tls": server_tls.get(
-                        server, self._text(tool.get("url") or server).lower().startswith("https://")
-                    ),
-                    "static_instruction_audit": audit.to_metadata(),
-                },
-                weight=0.8 if tags else 0.65,
+            yield self._build_mcp_tool_finding(server, tool, names_by_server, server_auth, server_tls)
+
+    def _handle_typed_mcp_record(self, record: dict[str, Any]) -> Iterator[Finding]:
+        if record["record_type"] == a2a.RECORD_TYPE:
+            card_finding = self._card_finding(record)
+            if card_finding is not None:
+                yield card_finding
+        else:
+            self.ctx.warn("endpoint.mcp: unsupported record_type")
+
+    def _stage_mcp_server_record(
+        self,
+        record: dict[str, Any],
+        *,
+        names_by_server: dict[str, set[str]],
+        server_auth: dict[str, str],
+        server_tls: dict[str, bool],
+        staged: list[tuple[str, dict[str, Any]]],
+        count: int,
+    ) -> tuple[int, bool]:
+        server = self._text(record.get("server") or record.get("name") or record.get("url"))
+        if not server:
+            self.ctx.warn("endpoint.mcp: record has no server identifier")
+            return count, False
+        auth = record.get("auth") or record.get("auth_mode")
+        server_auth[server] = self._text(auth).casefold() if isinstance(auth, str) else ""
+        endpoint = self._text(record.get("url") or server).lower()
+        server_tls[server] = endpoint.startswith("https://")
+        tools = record.get("tools", [])
+        if not isinstance(tools, list):
+            self.ctx.warn("endpoint.mcp: malformed tools list")
+            return count, False
+        if len(tools) > _MAX_TOOLS:
+            self.ctx.warn("endpoint.mcp: tool limit reached")
+            tools = tools[:_MAX_TOOLS]
+        for tool in tools:
+            if not isinstance(tool, dict):
+                self.ctx.warn("endpoint.mcp: malformed tool definition")
+                continue
+            if count >= _MAX_TOOLS:
+                self.ctx.warn("endpoint.mcp: aggregate tool limit reached")
+                return count, True
+            count += 1
+            name = self._text(tool.get("name"))
+            if not name:
+                self.ctx.warn("endpoint.mcp: tool has no valid name")
+                continue
+            names_by_server[server].add(name.casefold())
+            staged.append((server, tool))
+        return count, False
+
+    def _build_mcp_tool_finding(
+        self,
+        server: str,
+        tool: dict[str, Any],
+        names_by_server: dict[str, set[str]],
+        server_auth: dict[str, str],
+        server_tls: dict[str, bool],
+    ) -> Finding:
+        name = self._text(tool.get("name")) or "unnamed-tool"
+        raw_description = tool.get("description", "")
+        malformed_description = not isinstance(raw_description, str)
+        description = "" if malformed_description else raw_description
+        audit = audit_skill_text(description, front_matter=False, max_bytes=MAX_DESCRIPTION_BYTES)
+        if malformed_description:
+            audit = replace(
+                audit, incomplete=True, limitations=(*audit.limitations, "Tool description is not text.")
             )
-            for indicator in audit.indicators:
-                finding.add_evidence(
-                    Evidence(
-                        signal=f"instruction:{indicator.rule}",
-                        description=indicator.description,
-                        location=f"description:{indicator.line}",
-                        weight=0.0,
-                        attributes={"category": "static-instruction-audit", "rule": indicator.rule},
-                    )
-                )
-            for hit in content_hits:
-                finding.add_evidence(
-                    Evidence(
-                        signal=f"instruction:{hit.rule}",
-                        description=hit.detail,
-                        location=f"description:{hit.line}",
-                        weight=0.0,
-                        attributes={"category": "static-instruction-audit", "rule": hit.rule},
-                    )
-                )
-            if terminal_escape:
-                finding.add_evidence(
-                    Evidence(
-                        signal="instruction:terminal-escape",
-                        description="Tool description holds terminal control or concealing characters",
-                        location="description",
-                        weight=0.0,
-                        attributes={"category": "static-instruction-audit", "rule": "terminal-escape"},
-                    )
-                )
-            _note_external_url(finding, desc)
-            yield finding
+        if audit.incomplete:
+            self.ctx.warn("endpoint.mcp: tool description instruction audit incomplete")
+        content_hits = inspect_instruction_text(description)
+        plain = description.replace("\r\n", "\n").replace("\n", "").replace("\t", "")
+        terminal_escape = any(ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F for ch in plain)
+        desc = self._text(description, MAX_DESCRIPTION_BYTES)
+        tags = self._mcp_tool_tags(
+            server, name, tool, desc, audit, content_hits, terminal_escape, names_by_server, server_auth
+        )
+        capabilities = _mcp_tool_capabilities_from_name(name)
+        finding = self._finding(
+            f"{server}/{name}",
+            "mcp-tool",
+            f"MCP tool {name} on {self._text(server)}",
+            kind=Kind.MCP_SERVER,
+            tags=tags,
+            capabilities=capabilities,
+            metadata={
+                "server": server,
+                "tool": name,
+                "tool_definition_sha256": hashlib.sha256(
+                    json.dumps(tool, sort_keys=True, separators=(",", ":"), default=str).encode()
+                ).hexdigest(),
+                **_definition_fingerprint(tool),
+                "tls": server_tls.get(
+                    server, self._text(tool.get("url") or server).lower().startswith("https://")
+                ),
+                "static_instruction_audit": audit.to_metadata(),
+            },
+            weight=0.8 if tags else 0.65,
+        )
+        _attach_mcp_instruction_evidence(finding, audit, content_hits, terminal_escape)
+        _note_external_url(finding, desc)
+        return finding
+
+    def _mcp_tool_tags(
+        self,
+        server: str,
+        name: str,
+        tool: dict[str, Any],
+        desc: str,
+        audit: Any,
+        content_hits: Sequence[Any],
+        terminal_escape: bool,
+        names_by_server: dict[str, set[str]],
+        server_auth: dict[str, str],
+    ) -> list[str]:
+        tags: list[str] = []
+        if (
+            _POISONING.search(desc)
+            or _ZERO_WIDTH.search(desc)
+            or _TOOL_REF.search(desc)
+            or _HOST.search(desc)
+            or audit.indicators
+            or any(hit.rule != "invisible-characters" for hit in content_hits)
+            or terminal_escape
+        ):
+            tags.append("tool-poisoning")
+        for content_tag in dict.fromkeys(hit.tag for hit in content_hits):
+            if content_tag not in tags:
+                tags.append(content_tag)
+        if any(name.casefold() in tools for other, tools in names_by_server.items() if other != server):
+            tags.append("tool-name-shadowing")
+        auth = self._text(tool.get("auth") or tool.get("auth_mode")).casefold() or server_auth.get(server, "")
+        if auth in {"", "none", "unauthenticated"}:
+            tags.append("unauthenticated-mcp")
+        return tags
 
     # ------------------------------------------------------------ A2A cards
     def _card_finding(self, record: dict[str, Any]) -> Finding | None:

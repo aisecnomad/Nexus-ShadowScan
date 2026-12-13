@@ -1185,45 +1185,41 @@ def parse_manifest(relpath: str, text: str, document: Any = None) -> ManifestRes
     return result
 
 
-def _parse_manifest(relpath: str, text: str, document: Any = None) -> ManifestResult | None:
-    """Dispatch on file name / extension. Returns None when the file is not a manifest."""
-    p = PurePosixPath(relpath.replace("\\", "/"))
-    name = p.name
-    lower = name.lower()
-    if lower in LOCKFILE_NAMES:
-        try:
-            inventory = parse_lockfile(lower, text)
-        except LockfileError as exc:
-            return ManifestResult(lockfile_issue=str(exc))
-        return ManifestResult(
-            deps=[Dep(p.ecosystem, p.name, p.version) for p in inventory.packages if not p.root],
-            lockfile=inventory,
-        )
-    parts = [x.lower() for x in p.parts]
+_EXACT_TEXT_MANIFEST_PARSERS = {
+    "pyproject.toml": parse_pyproject,
+    "pipfile": parse_pipfile,
+    "setup.py": parse_setup_py,
+    "setup.cfg": parse_setup_cfg,
+    "environment.yml": parse_conda_env,
+    "environment.yaml": parse_conda_env,
+    "conda.yaml": parse_conda_env,
+    "conda.yml": parse_conda_env,
+    "go.mod": parse_go_mod,
+    "cargo.toml": parse_cargo_toml,
+    "pom.xml": parse_pom,
+    "gemfile": parse_gemfile,
+    "modelfile": parse_modelfile,
+}
+
+
+def _parse_lockfile_manifest(lower: str, text: str) -> ManifestResult:
+    try:
+        inventory = parse_lockfile(lower, text)
+    except LockfileError as exc:
+        return ManifestResult(lockfile_issue=str(exc))
+    return ManifestResult(
+        deps=[Dep(pkg.ecosystem, pkg.name, pkg.version) for pkg in inventory.packages if not pkg.root],
+        lockfile=inventory,
+    )
+
+
+def _parse_pattern_manifest(lower: str, text: str) -> ManifestResult | None:
     if (
         lower.startswith("requirements")
         and lower.endswith((".txt", ".in"))
         or lower in {"constraints.txt", "dev-requirements.txt"}
     ):
         return parse_requirements(text)
-    if lower == "pyproject.toml":
-        return parse_pyproject(text)
-    if lower == "pipfile":
-        return parse_pipfile(text)
-    if lower == "setup.py":
-        return parse_setup_py(text)
-    if lower == "setup.cfg":
-        return parse_setup_cfg(text)
-    if lower in {"environment.yml", "environment.yaml", "conda.yaml", "conda.yml"}:
-        return parse_conda_env(text)
-    if lower == "package.json":
-        return parse_package_json(text, document)
-    if lower == "go.mod":
-        return parse_go_mod(text)
-    if lower == "cargo.toml":
-        return parse_cargo_toml(text)
-    if lower == "pom.xml":
-        return parse_pom(text)
     if lower in {
         "build.gradle",
         "build.gradle.kts",
@@ -1233,10 +1229,6 @@ def _parse_manifest(relpath: str, text: str, document: Any = None) -> ManifestRe
         return parse_gradle(text, kotlin=lower.endswith(".kts"))
     if lower.endswith((".csproj", ".fsproj", ".vbproj", ".props", ".targets")) or lower == "packages.config":
         return parse_nuget(text)
-    if lower == "gemfile":
-        return parse_gemfile(text)
-    if lower == "composer.json":
-        return parse_composer(text, document)
     if (
         lower == "dockerfile"
         or lower.startswith("dockerfile.")
@@ -1244,9 +1236,7 @@ def _parse_manifest(relpath: str, text: str, document: Any = None) -> ManifestRe
         or lower == "containerfile"
     ):
         return parse_dockerfile(text)
-    if lower == "modelfile":
-        return parse_modelfile(text)
-    if lower.endswith(".tf") or lower.endswith(".hcl"):
+    if lower.endswith((".tf", ".hcl")):
         return parse_terraform(text)
     if lower.endswith(".bicep"):
         return parse_arm_or_bicep(text)
@@ -1254,6 +1244,12 @@ def _parse_manifest(relpath: str, text: str, document: Any = None) -> ManifestRe
         return parse_wrangler(text)
     if lower.startswith(".env") and not lower.endswith((".py", ".js", ".ts")):
         return parse_env_file(text)
+    return None
+
+
+def _parse_structured_manifest(
+    lower: str, parts: list[str], text: str, document: Any
+) -> ManifestResult | None:
     if lower.endswith((".yml", ".yaml")):
         if re.search(
             r"^[ \t]*AWSTemplateFormatVersion|^[ \t]*Transform\s*:\s*['\"]?AWS::Serverless",
@@ -1265,10 +1261,6 @@ def _parse_manifest(relpath: str, text: str, document: Any = None) -> ManifestRe
             return parse_cloudformation(text)
         return parse_compose_or_k8s(text)
     if lower.endswith(".json"):
-        # Decide from the parsed object when the caller holds one: a leading Metadata or
-        # Parameters block can push AWSTemplateFormatVersion (optional in CloudFormation)
-        # past any byte-prefix window, which once left Bedrock agent resources uninventoried
-        # on a complete scan. Fall back to a full-text search (linear) when no parse is held.
         if isinstance(document, dict):
             if _is_arm_template(document, lower):
                 return parse_arm_or_bicep(text)
@@ -1287,6 +1279,26 @@ def _parse_manifest(relpath: str, text: str, document: Any = None) -> ManifestRe
     if ".github" in parts and "workflows" in parts:
         return parse_compose_or_k8s(text)
     return None
+
+
+def _parse_manifest(relpath: str, text: str, document: Any = None) -> ManifestResult | None:
+    """Dispatch on file name / extension. Returns None when the file is not a manifest."""
+    p = PurePosixPath(relpath.replace("\\", "/"))
+    lower = p.name.lower()
+    if lower in LOCKFILE_NAMES:
+        return _parse_lockfile_manifest(lower, text)
+    exact_parser = _EXACT_TEXT_MANIFEST_PARSERS.get(lower)
+    if exact_parser is not None:
+        return exact_parser(text)
+    if lower == "package.json":
+        return parse_package_json(text, document)
+    if lower == "composer.json":
+        return parse_composer(text, document)
+    pattern_result = _parse_pattern_manifest(lower, text)
+    if pattern_result is not None:
+        return pattern_result
+    parts = [x.lower() for x in p.parts]
+    return _parse_structured_manifest(lower, parts, text, document)
 
 
 _MANIFEST_FILENAMES_LOWER = frozenset(n.lower() for n in MANIFEST_FILENAMES)

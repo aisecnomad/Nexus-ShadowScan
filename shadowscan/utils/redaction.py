@@ -950,11 +950,12 @@ class _Sanitizer:
         ``clean`` withholds whatever their shape; an opaque value there is learned so a copy
         in a sibling field goes too (the nested pass learns the leaves of a record or list)."""
         item = _plain(item)
-        identity = (id(item), environment, auth)
-        if depth > 64 or (isinstance(item, _CONTAINERS) and identity in self.discovered):
+        if depth > 64 or not isinstance(item, _CONTAINERS):
             return
-        if isinstance(item, _CONTAINERS):
-            self.discovered.add(identity)
+        identity = (id(item), environment, auth)
+        if identity in self.discovered:
+            return
+        self.discovered.add(identity)
         # The extended pass knows only the values the added rules find: the
         # established pass already withheld and removed the others.
         established = not self.extended
@@ -1503,7 +1504,13 @@ def policy_token() -> tuple[Any, ...]:
     binding in every redaction module counts, including the names one imports
     from another, so a rule replaced in any single module changes the token.
     """
-    return tuple(_policy_value(namespace[name]) for namespace, name in _POLICY_BINDINGS)
+    direct = {str, int, float, bool, tuple, frozenset, re.Pattern, types.FunctionType}
+    return tuple(
+        [
+            val if type(val := namespace[name]) in direct else _policy_value(val)
+            for namespace, name in _POLICY_BINDINGS
+        ]
+    )
 
 
 def _policy_value(value: Any) -> Any:

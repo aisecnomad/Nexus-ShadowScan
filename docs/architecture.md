@@ -269,7 +269,7 @@ reports (`--format json`). None contacts a provider except
 
 | module | responsibility |
 |---|---|
-| `shadowscan/signatures/` | YAML schema (`schema.py`), loader and validator (`loader.py`, `validate.py`), matchers (`matcher.py`) and per-input execution budgets with built-in patterns compiled on first use (`budget.py`); packs in `data/` |
+| `shadowscan/signatures/` | YAML schema (`schema.py`), loader and validator (`loader.py`, `validate.py`), matchers and credential context judge (`matcher.py`, `credential_judge.py`) and per-input execution budgets with built-in patterns compiled on first use (`budget.py`); packs in `data/` |
 | `shadowscan/registry.py` | inventory formats and reconciliation, capability-card stub generation |
 | `shadowscan/registries.py` | vendor registry record contract (`metadata.registry_record`), registry reconciliation statuses, approvals of trusted registries |
 | `shadowscan/mcp_registry.py` | MCP Registry snapshots: the `mcp-registry snapshot` client, snapshot pinning and loading, provenance of configured MCP servers, approved MCP catalogs |
@@ -309,11 +309,11 @@ The diagram is generated from the connector registry by `python -m tools.readme_
 | package | connectors | notes |
 |---|---|---|
 | `connectors/code/` | `code.filesystem`, `code.github`, `code.gitlab` | see [code scanner internals](#code-scanner-internals) |
-| `connectors/identity/` | `identity.okta`, `identity.entra`, `identity.google-workspace`, `identity.auth0`, `identity.jwt` | `common.py` holds the shared OAuth app assessment |
-| `connectors/gateway/` | `gateway.logs`, `gateway.otel` | `normalise.py` turns each log schema into events; `gateway.otel` is implemented in `endpoint/runtime.py` and re-exported by `otel.py` |
+| `connectors/identity/` | `identity.okta`, `identity.entra`, `identity.google-workspace`, `identity.auth0`, `identity.jwt` | `common.py` holds the shared OAuth app assessment; `entra_helpers.py` and `entra_records.py` hold Microsoft Graph schema constants, export state and record helpers |
+| `connectors/gateway/` | `gateway.logs`, `gateway.otel` | `normalise.py` turns each log schema into events; `text_logs.py` parses plain-text access logs; `gateway.otel` is implemented in `endpoint/runtime.py` and re-exported by `otel.py` |
 | `connectors/lowcode/` | `lowcode.power-platform`, `lowcode.salesforce`, `lowcode.servicenow`, `lowcode.n8n`, `lowcode.make`, `lowcode.zapier`, `lowcode.workato` | the four automation platforms share `automation.py` |
 | `connectors/saas/` | `saas.slack`, `saas.microsoft-teams`, `saas.github-apps`, `saas.atlassian`, `saas.notion`, `saas.zoom`, `saas.generic` | one module per provider; `generic.py` reads any CSV or JSON app inventory |
-| `connectors/cloud/` | `cloud.aws`, `cloud.gcp`, `cloud.azure`, `cloud.oci`, `cloud.kubernetes`, `cloud.openshift` | `aws_registry.py` and `gcp_registry.py` read vendor agent registries; `credentials.py` holds the instance-credential policy; `kubernetes.py` serves both workload inventories |
+| `connectors/cloud/` | `cloud.aws`, `cloud.gcp`, `cloud.azure`, `cloud.oci`, `cloud.kubernetes`, `cloud.openshift` | `aws_analysis.py` and `aws_helpers.py` hold AWS record analysis and stateless ARN/IAM helpers; `aws_registry.py` and `gcp_registry.py` read vendor agent registries; `credentials.py` holds the instance-credential policy; `kubernetes.py` serves both workload inventories |
 | `connectors/endpoint/` | `endpoint.inventory`, `endpoint.host`, `endpoint.mcp`, `endpoint.ollama`, `endpoint.models`, `endpoint.ebpf` | `catalog.py` lists what `endpoint.inventory` looks for and the local runtime names `endpoint.host` recognizes; `runtime.py` holds the offline host and runtime inventories; `a2a.py` is the opt-in A2A Agent Card probe of `endpoint.mcp` |
 | `connectors/network/` | `network.logs` | DNS, TLS SNI and flow records |
 | `connectors/runtime/` | `runtime.processes` | process inventories or `/proc`; command lines are never kept |
@@ -331,8 +331,8 @@ rest.
 | module | responsibility |
 |---|---|
 | `filesystem.py` | the connector façade (ADR-005): configuration, `collect()`/`analyze()`, the per-root scan state and the identity every finding carries; constructs and wires the walk, file scan, findings and ownership collaborators |
-| `walk.py` | the tree walk (`TreeWalker`): root opening, exclusions and `include`, links, oversize and non-regular entries, submodules, deadline scheduling and the fail-closed coverage accounting; bounded, non-recursive directory walking that never follows links; project-root markers |
-| `file_scan.py` | one file's analysis (`FileScanner`): confined reads, notebooks, redacted excerpts, and dispatch to the credential, MCP, manifest, IaC, configuration and source passes; Python re-export consumers bound after the walk |
+| `walk.py`, `walk_rules.py` | the tree walk (`TreeWalker`): root opening, exclusions and `include`, links, oversize and non-regular entries, submodules, deadline scheduling and the fail-closed coverage accounting; bounded, non-recursive directory walking that never follows links; project-root markers, exclusion tables and `isolated` failure accounting (`walk_rules.py`) |
+| `file_scan.py`, `file_scan_helpers.py` | one file's analysis (`FileScanner`): confined reads, notebooks, redacted excerpts, and dispatch to the credential, MCP, manifest, IaC, configuration and source passes; stateless manifest/config/front-matter parsers (`file_scan_helpers.py`) and post-walk Python re-export binding |
 | `project_findings.py` | finding construction (`ProjectFindings`): project, source-agent, coding-agent, MCP, agent-manifest, workflow, IaC and credential findings from one walk's observations |
 | `scan_records.py` | the records the collaborators share (`_Project`, `_SourceFile`, `_MatchedSource`), the `FindingBase` protocol of the connector's finding constructor, and file-scan helpers that need no scanner state; imports none of the collaborators |
 | `path_context.py` | path-derived evidence context: test, documentation, example, generated and CI-pipeline paths, and the discounts they apply |
@@ -343,7 +343,7 @@ rest.
 | `remote.py` | shared by `code.github` and `code.gitlab`: offline clone loading, clone hardening and origin pinning, API snapshots and blob verification |
 | `manifests.py`, `mcp_config.py`, `semantic_config.py` | dependency manifests, containers, IaC and CI files; MCP client and server configuration; agent manifests and low-code exports |
 | `mcp_tools.py`, `instruction_content.py` | what an MCP server can do from the tools it registers; hidden content, fetched code and invisible text in agent instruction files |
-| `source_semantics.py` | bounded Python import binding, reachability and tool attribution, including literal comprehension exclusions; import-bound calls for common JavaScript and TypeScript |
+| `source_semantics.py`, `javascript_bindings.py` | bounded Python import binding, reachability and tool attribution, including literal comprehension exclusions (`source_semantics.py`); import-bound calls and CommonJS/ESM destructuring bindings for JavaScript and TypeScript (`javascript_bindings.py`) |
 | `source_ranges.py`, `source_lexer.py`, `source_identity.py`, `source_capabilities.py` | lexical ranges that cannot establish executable code (Python, JavaScript/TypeScript/JSX and polyglot non-Python lexers); identities of named Python agent constructions; capabilities configured on agent constructors |
 | `import_provenance.py`, `python_reexports.py` | ambiguous absolute Python imports; a narrow class of re-exports |
 | `tool_attribution.py`, `provider_tools.py`, `provider_loops.py`, `responses_loops.py` | Python tool registrations, provider request tool configuration and tool loops, OpenAI Responses actions |

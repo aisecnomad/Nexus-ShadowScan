@@ -254,82 +254,84 @@ class SalesforceConnector(BaseConnector):
 
     # --------------------------------------------------------------- analyze
     def analyze(self, records: Iterable[dict[str, Any]]) -> Iterable[Finding]:
-        bots: dict[str, dict[str, Any]] = {}
-        conflicting_bots: set[str] = set()
-        versions: dict[str, list[dict[str, Any]]] = {}
-        planners: list[dict[str, Any]] = []
-        plugins: list[dict[str, Any]] = []
-        functions: list[dict[str, Any]] = []
-        templates: list[dict[str, Any]] = []
-        apps: list[dict[str, Any]] = []
-        tokens: dict[str, dict[str, Any]] = {}
+        state: dict[str, Any] = {
+            "bots": {},
+            "conflicting_bots": set(),
+            "versions": {},
+            "planners": [],
+            "plugins": [],
+            "functions": [],
+            "templates": [],
+            "apps": [],
+            "tokens": {},
+        }
         for rec in records:
-            kind = (
-                (rec.get("_kind") or get_path(rec, "attributes.type") or "") if isinstance(rec, dict) else ""
-            )
-            if not self._valid_provider_record(rec, kind):
-                self.ctx.warn(
-                    "lowcode.salesforce: unsupported or malformed provider record; coverage incomplete"
-                )
-                continue
-            if kind == "BotDefinition":
-                bot_id = rec.get("Id") or rec.get("DeveloperName")
-                if not isinstance(bot_id, str) or not bot_id.strip():
-                    self.ctx.warn("lowcode.salesforce: BotDefinition has no valid Id or DeveloperName")
-                    continue
-                existing = bots.get(bot_id)
-                if existing is None:
-                    bots[bot_id] = rec
-                elif existing != rec and bot_id not in conflicting_bots:
-                    conflicting_bots.add(bot_id)
-                    self.ctx.warn(
-                        "lowcode.salesforce: conflicting bot definitions; bot identity coverage incomplete"
-                    )
-            elif kind == "BotVersion":
-                versions.setdefault(rec.get("BotDefinitionId", ""), []).append(rec)
-            elif kind == "GenAiPlannerDefinition":
-                planners.append(rec)
-            elif kind == "GenAiPluginDefinition":
-                plugins.append(rec)
-            elif kind == "GenAiFunctionDefinition":
-                functions.append(rec)
-            elif kind == "GenAiPromptTemplate":
-                templates.append(rec)
-            elif kind == "ConnectedApplication":
-                apps.append(rec)
-            elif kind == "OauthToken":
-                agg = tokens.setdefault(
-                    rec.get("AppName", "?"), {"users": set(), "uses": 0, "last": None, "first": None}
-                )
-                agg["users"].add(get_path(rec, "User.Username") or rec.get("UserId"))
-                agg["uses"] += int(rec.get("UseCount") or 0)
-                for k, field in (("last", "LastUsedDate"), ("first", "CreatedDate")):
-                    v = rec.get(field)
-                    if v and (agg[k] is None or (v > agg[k] if k == "last" else v < agg[k])):
-                        agg[k] = v
-            elif kind == "FlowDefinitionView":
-                self.ctx.examined()
-                f = self._flow_finding(rec)
-                if f:
-                    yield f
-        for bid, bot in bots.items():
-            if bid in conflicting_bots:
+            flow_finding = self._index_salesforce_record(rec, state)
+            if flow_finding is not None:
+                yield flow_finding
+        yield from self._emit_salesforce_findings(state)
+
+    def _index_salesforce_record(self, rec: Any, state: dict[str, Any]) -> Finding | None:
+        kind = (rec.get("_kind") or get_path(rec, "attributes.type") or "") if isinstance(rec, dict) else ""
+        if not self._valid_provider_record(rec, kind):
+            self.ctx.warn("lowcode.salesforce: unsupported or malformed provider record; coverage incomplete")
+            return None
+        list_target = {
+            "GenAiPlannerDefinition": "planners",
+            "GenAiPluginDefinition": "plugins",
+            "GenAiFunctionDefinition": "functions",
+            "GenAiPromptTemplate": "templates",
+            "ConnectedApplication": "apps",
+        }.get(kind)
+        if list_target is not None:
+            state[list_target].append(rec)
+            return None
+        if kind == "BotDefinition":
+            self._index_bot_definition(rec, state["bots"], state["conflicting_bots"])
+        elif kind == "BotVersion":
+            state["versions"].setdefault(rec.get("BotDefinitionId", ""), []).append(rec)
+        elif kind == "OauthToken":
+            _accumulate_oauth_token(rec, state["tokens"])
+        elif kind == "FlowDefinitionView":
+            self.ctx.examined()
+            return self._flow_finding(rec)
+        return None
+
+    def _index_bot_definition(
+        self, rec: dict[str, Any], bots: dict[str, dict[str, Any]], conflicting_bots: set[str]
+    ) -> None:
+        bot_id = rec.get("Id") or rec.get("DeveloperName")
+        if not isinstance(bot_id, str) or not bot_id.strip():
+            self.ctx.warn("lowcode.salesforce: BotDefinition has no valid Id or DeveloperName")
+            return
+        existing = bots.get(bot_id)
+        if existing is None:
+            bots[bot_id] = rec
+        elif existing != rec and bot_id not in conflicting_bots:
+            conflicting_bots.add(bot_id)
+            self.ctx.warn("lowcode.salesforce: conflicting bot definitions; bot identity coverage incomplete")
+
+    def _emit_salesforce_findings(self, state: dict[str, Any]) -> Iterator[Finding]:
+        for bid, bot in state["bots"].items():
+            if bid in state["conflicting_bots"]:
                 continue
             self.ctx.examined()
-            yield self._bot_finding(bot, versions.get(bid, []))
-        for p in planners:
+            yield self._bot_finding(bot, state["versions"].get(bid, []))
+        for planner in state["planners"]:
             self.ctx.examined()
-            yield self._agentforce_finding("planner", p, plugins, functions)
-        if templates:
-            self.ctx.examined(len(templates))
-            yield self._templates_finding(templates)
-        for app in apps:
+            yield self._agentforce_finding("planner", planner, state["plugins"], state["functions"])
+        if state["templates"]:
+            self.ctx.examined(len(state["templates"]))
+            yield self._templates_finding(state["templates"])
+        known_app_names: set[Any] = set()
+        for app in state["apps"]:
             self.ctx.examined()
-            f = self._connected_app_finding(app, tokens.get(app.get("Name", "")))
+            known_app_names.add(app.get("Name"))
+            f = self._connected_app_finding(app, state["tokens"].get(app.get("Name", "")))
             if f:
                 yield f
-        for app_name, agg in tokens.items():
-            if any(a.get("Name") == app_name for a in apps):
+        for app_name, agg in state["tokens"].items():
+            if app_name in known_app_names:
                 continue
             f = self._connected_app_finding({"Name": app_name, "_tokens_only": True}, agg)
             if f:
@@ -559,3 +561,13 @@ class SalesforceConnector(BaseConnector):
         finalize(f, self.index)
         f.kind = Kind.OAUTH_GRANT
         return f
+
+
+def _accumulate_oauth_token(rec: dict[str, Any], tokens: dict[str, dict[str, Any]]) -> None:
+    agg = tokens.setdefault(rec.get("AppName", "?"), {"users": set(), "uses": 0, "last": None, "first": None})
+    agg["users"].add(get_path(rec, "User.Username") or rec.get("UserId"))
+    agg["uses"] += int(rec.get("UseCount") or 0)
+    for key, field in (("last", "LastUsedDate"), ("first", "CreatedDate")):
+        value = rec.get(field)
+        if value and (agg[key] is None or (value > agg[key] if key == "last" else value < agg[key])):
+            agg[key] = value

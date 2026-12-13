@@ -243,3 +243,28 @@ precondition of the split.
 
 ADR-004 (tree-sitter as a test oracle) is still **Proposed**, with no decision
 recorded as of 2026-11-12.
+
+## Status (2026-12-13)
+
+Every oversized module in `connectors/code/` — and across the rest of the
+repository — is now below the 2,000-line ceiling enforced by
+`tools/complexity_gate.py`:
+
+- `walk.py` (`1,541` lines) and `walk_rules.py` (`1,828` lines; root markers,
+  exclusion tables, bounded directory walking and `isolated` failure
+  accounting).
+- `file_scan.py` (`1,926` lines) and `file_scan_helpers.py` (`716` lines;
+  stateless manifest, front-matter, config and agent-definition helpers).
+- `source_semantics.py` (`1,886` lines) and `javascript_bindings.py` (`913`
+  lines; JavaScript and TypeScript import/CommonJS binding analysis).
+- `source_ranges.py` (`1,136` lines) and `source_lexer.py` (`1,118` lines;
+  polyglot `_SourceLexer`).
+
+Together with the splits of `cloud/aws.py` (`aws_analysis.py`, `aws_helpers.py`),
+`gateway/logs.py` (`text_logs.py`), `identity/entra.py` (`entra_records.py`,
+`entra_helpers.py`) and `signatures/matcher.py` (`credential_judge.py`),
+`"modules": {}` in `tools/complexity_baseline.json` is now empty.
+
+[ADR-004](004-source-parsing-strategy.md) is now **Accepted** (Option C:
+`tools/lexer_oracle.py` differential lexing against `tree-sitter` reference
+grammars in tests and CI, with zero runtime native dependencies).

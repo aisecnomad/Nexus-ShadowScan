@@ -13,6 +13,62 @@ Counts and figures quoted in an entry are those of its date.
 
 ## Unreleased
 
+### Sub-2,000-line module splits, `C901 <= 25` hotspot decompositions and C-level hot-path fast paths (December 13)
+
+- **Zero modules over 2,000 lines (`"modules": {}`).** The six remaining
+  modules recorded above the 2,000-line ceiling in
+  `tools/complexity_baseline.json` split into bounded collaborators while
+  preserving existing import seams pinned by
+  `tests/unit/test_negative_context.py` and
+  `tests/unit/test_filesystem_collaborator_wiring.py` (see
+  [ADR-005](adrs/005-code-scanner-module-boundaries.md)):
+  - `connectors/code/walk.py` (`1,541` lines) + `walk_rules.py` (`1,828` lines;
+    project-root markers, exclusion tables, bounded non-recursive directory
+    walking and `isolated` failure accounting).
+  - `connectors/code/file_scan.py` (`1,926` lines) + `file_scan_helpers.py`
+    (`716` lines; stateless manifest, front-matter, config and agent-definition
+    parsers).
+  - `connectors/code/source_semantics.py` (`1,886` lines) +
+    `javascript_bindings.py` (`913` lines; JavaScript and TypeScript
+    import/CommonJS destructuring and call-site binding analysis).
+  - `connectors/gateway/logs.py` (`1,850` lines) + `text_logs.py` (`289` lines;
+    plain-text access-log parsing).
+  - `connectors/identity/entra.py` (`1,758` lines) + `entra_helpers.py` (`429`
+    lines; Microsoft Graph schema constants, `_GraphExport`, `_Coverage` and
+    stateless record helpers alongside `entra_records.py`).
+  - `signatures/matcher.py` (`1,734` lines) + `credential_judge.py` (`1,045`
+    lines; structural credential context judge, entropy/placeholder checks and
+    line filters).
+- **Cyclomatic complexity ceiling lowered to `C901=25`.** Seventeen baselined
+  functions drop below `C901=15` and exit `tools/complexity_baseline.json`
+  (`84` baselined functions remain, down from `101`, with zero functions over
+  `25`): `lowcode/graph.py::analyze_workflow_graph` (`33` to `<= 15`),
+  `code/manifests.py::_parse_manifest` (`32` to `<= 15`),
+  `endpoint/runtime.py::MCPInventoryConnector.analyze` (`30` to `<= 15`),
+  `code/file_scan.py::FileScanner.scan_file` (`29` to `<= 15`, plus
+  `_record_code_matches` and `_handle_artifact`),
+  `code/provider_tools.py::python_provider_tool_literals` (`28` to `<= 15`),
+  `lowcode/salesforce.py::SalesforceConnector.analyze` (`27` to `<= 15`),
+  `reporters/html.py::render_html` (`27` to `<= 15`),
+  `code/semantic_config.py::structured_code_matches` (`25` to `<= 15`),
+  `gateway/logs.py::GatewayLogConnector.analyze` (`20` to `<= 15`), and
+  `identity/entra.py::EntraConnector._record_kind` / `_findings` (`17` / `16` to
+  `<= 15`), plus four moved JavaScript/Python binding helpers.
+- **Behavior-preserving hot-path CPU fast paths.** Under CPython 3.12 branch
+  coverage tracing, six semantic-preserving C-level fast paths remove per-char
+  and per-node Python frame overhead across report rendering, strict JSON
+  loading, redaction and `shadowscan diff`: `utils/redaction.py::policy_token`
+  (single-frame comprehension over direct scalar/compiled rule types) and
+  `_Sanitizer.discover` (early return on non-`str` scalars),
+  `reporters/_publication.py::visible_controls` and
+  `utils/output.py::terminal_text` (`isascii() and isprintable()` short-circuit),
+  `reporters/csv_.py::_formula_marks` (possessive non-backtracking
+  `_TRIGGER_SPAN` regex scan), `utils/safe_json.py::_unique_object`
+  (`dict(pairs)` length check before building the duplicate-key diagnostic), and
+  `comparison.py` (`_nests_deeper_than` empty-container skip, `_substantive_state`
+  empty-list checks and `_findings_with_states` single-pass reuse across
+  `compare_reports` and `drift_counts`).
+
 ### Polyglot lexer hardening and ADR-004 Option C `tree-sitter` differential oracle (December 13)
 
 - **Module split and lexer complexity.** `connectors/code/source_ranges.py`
