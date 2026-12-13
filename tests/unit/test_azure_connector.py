@@ -188,7 +188,7 @@ def test_azure_foundry_projects_inherit_subscription_and_location(index, monkeyp
 
 @pytest.mark.parametrize("failed", [None, [], {"error": {}}, {"properties": []}, requests.ConnectionError()])
 def test_azure_invalid_or_failed_appsettings_preserves_later_resources(index, failed):
-    connector = AzureConnector(context(index, subscriptions="s1"))
+    connector = AzureConnector(context(index, subscriptions="s1", include_app_settings=True))
     connector._auth = Mock()
     connector._list = Mock(return_value=[])
     connector.http = Mock()
@@ -282,7 +282,7 @@ def test_foundry_repeated_cursor_stops_with_partial_records(index, monkeypatch):
 
 
 def test_azure_app_settings_are_exported_as_redactable_environment(index, monkeypatch):
-    ctx = ConnectorContext(config={"subscriptions": ["sub1"]}, index=index)
+    ctx = ConnectorContext(config={"subscriptions": ["sub1"], "include_app_settings": True}, index=index)
     ctx.stats = ScanStats(connector="test", started_at="2026-01-01")
     connector = AzureConnector(ctx)
     monkeypatch.setattr(connector, "_auth", lambda: None)

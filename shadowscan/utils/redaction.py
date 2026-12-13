@@ -876,6 +876,75 @@ class _Sanitizer:
                 if escaped != child:
                     self.known.add(escaped)
 
+    def _remember_auth_value(self, child: Any) -> None:
+        # Only an opaque value: the same fields hold labels and placements
+        # ('header', 'in') that must not withhold every field they occur in.
+        if isinstance(child, (list, tuple, set, frozenset)):
+            for member in child:
+                if _opaque_literal(member):
+                    self.remember(member)
+        elif _opaque_literal(child):
+            self.remember(child)
+
+    def _remember_environment_values(self, child: Any) -> None:
+        if isinstance(child, Mapping):
+            for env_value in child.values():
+                self.remember(env_value)
+        elif isinstance(child, list):
+            for entry in child:
+                if isinstance(entry, Mapping):
+                    self.remember(entry.get("value") or entry.get("Value"))
+
+    def _discover_mapping(
+        self, item: Mapping[Any, Any], depth: int, *, environment: bool, auth: bool, established: bool
+    ) -> None:
+        if _record_has_secret_value(item, environment=environment, extended=self.extended):
+            self.remember(item.get("value") or item.get("Value"))
+        for key, child in item.items():
+            name = str(key)
+            if established and (_sensitive_key(name) or environment and _sensitive_assignment_key(name)):
+                self.remember(child)
+            if established and auth and name.lower() in _AUTH_VALUE_KEYS:
+                self._remember_auth_value(child)
+            child_auth = auth or name.lower() in _AUTH_CONTAINER_KEYS
+            child_environment = environment or name.lower() in _ENVIRONMENT_KEYS
+            if established and self.env_values_are_secrets and child_environment:
+                self._remember_environment_values(child)
+            self.discover(child, depth + 1, environment=child_environment, auth=child_auth)
+
+    def _discover_sequence(
+        self,
+        item: list[Any] | tuple[Any, ...],
+        depth: int,
+        *,
+        environment: bool,
+        auth: bool,
+        established: bool,
+    ) -> None:
+        if self.extended:
+            for index in _aws_configure_argv_secret_indices(item):
+                self.remember(item[index])
+        previous: Any = None
+        for child in item:
+            # An argv option or value given as bytes is read as its text; the
+            # established pass remembers only text otherwise, and a credential
+            # after a bytes option was shown in a sibling field.
+            option = _plain(previous) if isinstance(previous, (bytes, bytearray)) else previous
+            value = _plain(child) if isinstance(child, (bytes, bytearray)) else child
+            if isinstance(option, str) and option.startswith("-") and "=" not in option:
+                if (established and _sensitive_flag(option.lstrip("-"))) or (
+                    self.extended and _opaque_option(option) and _opaque_literal(value)
+                ):
+                    self.remember(child)
+            elif established and isinstance(value, str) and value.startswith("-") and "=" in value:
+                # --api-key=VALUE: the value is a credential to remove from
+                # sibling fields, exactly as for a separate argv entry.
+                flag, _, flag_value = value.partition("=")
+                if _sensitive_flag(flag.lstrip("-")):
+                    self.remember(flag_value)
+            self.discover(child, depth + 1, environment=environment, auth=auth)
+            previous = child
+
     def discover(self, item: Any, depth: int = 0, *, environment: bool = False, auth: bool = False) -> None:
         """``auth``: the item lies under an auth container, whose generic credential fields
         ``clean`` withholds whatever their shape; an opaque value there is learned so a copy
@@ -890,59 +959,12 @@ class _Sanitizer:
         # established pass already withheld and removed the others.
         established = not self.extended
         if isinstance(item, Mapping):
-            if _record_has_secret_value(item, environment=environment, extended=self.extended):
-                self.remember(item.get("value") or item.get("Value"))
-            for key, child in item.items():
-                name = str(key)
-                if established and (_sensitive_key(name) or environment and _sensitive_assignment_key(name)):
-                    self.remember(child)
-                if established and auth and name.lower() in _AUTH_VALUE_KEYS:
-                    # Only an opaque value: the same fields hold labels and placements
-                    # ('header', 'in') that must not withhold every field they occur in.
-                    if isinstance(child, (list, tuple, set, frozenset)):
-                        for member in child:
-                            if _opaque_literal(member):
-                                self.remember(member)
-                    elif _opaque_literal(child):
-                        self.remember(child)
-                child_auth = auth or name.lower() in _AUTH_CONTAINER_KEYS
-                child_environment = environment or name.lower() in _ENVIRONMENT_KEYS
-                if established and self.env_values_are_secrets and child_environment:
-                    if isinstance(child, Mapping):
-                        for env_value in child.values():
-                            self.remember(env_value)
-                    elif isinstance(child, list):
-                        for entry in child:
-                            if isinstance(entry, Mapping):
-                                self.remember(entry.get("value") or entry.get("Value"))
-                self.discover(child, depth + 1, environment=child_environment, auth=child_auth)
+            self._discover_mapping(item, depth, environment=environment, auth=auth, established=established)
         elif isinstance(item, (set, frozenset)):
             for child in item:
                 self.discover(child, depth + 1, environment=environment, auth=auth)
         elif isinstance(item, (list, tuple)):
-            if self.extended:
-                for index in _aws_configure_argv_secret_indices(item):
-                    self.remember(item[index])
-            previous: Any = None
-            for child in item:
-                # An argv option or value given as bytes is read as its text; the
-                # established pass remembers only text otherwise, and a credential
-                # after a bytes option was shown in a sibling field.
-                option = _plain(previous) if isinstance(previous, (bytes, bytearray)) else previous
-                value = _plain(child) if isinstance(child, (bytes, bytearray)) else child
-                if isinstance(option, str) and option.startswith("-") and "=" not in option:
-                    if (established and _sensitive_flag(option.lstrip("-"))) or (
-                        self.extended and _opaque_option(option) and _opaque_literal(value)
-                    ):
-                        self.remember(child)
-                elif established and isinstance(value, str) and value.startswith("-") and "=" in value:
-                    # --api-key=VALUE: the value is a credential to remove from
-                    # sibling fields, exactly as for a separate argv entry.
-                    flag, _, flag_value = value.partition("=")
-                    if _sensitive_flag(flag.lstrip("-")):
-                        self.remember(flag_value)
-                self.discover(child, depth + 1, environment=environment, auth=auth)
-                previous = child
+            self._discover_sequence(item, depth, environment=environment, auth=auth, established=established)
 
     def text_passes(self, text: str) -> str:
         """This pass's text passes: the established ones, or the extended ones on their result.

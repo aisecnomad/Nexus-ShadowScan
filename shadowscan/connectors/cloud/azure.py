@@ -183,9 +183,9 @@ class AzureConnector(BaseConnector):
             "token for https://ai.azure.com/.default to list Foundry agents (auto-minted with azure-identity)"
         ),
         "include_app_settings": (
-            "read App Service settings for names and credential detection (default true). The "
-            "config/appsettings/list call returns plaintext values and needs "
-            "Microsoft.Web/sites/config/list/action (Contributor-class); false skips it"
+            "read App Service settings for names and credential detection (default false). Opt-in "
+            "because config/appsettings/list returns plaintext values and needs "
+            "Microsoft.Web/sites/config/list/action (Contributor-class); true enables it"
         ),
         "input": "offline: JSONL dump of records",
     }
@@ -204,7 +204,7 @@ class AzureConnector(BaseConnector):
     def __init__(self, ctx: ConnectorContext):
         super().__init__(ctx)
         self.include_app_settings = config_boolean(
-            ctx.get("include_app_settings", True), "include_app_settings"
+            ctx.get("include_app_settings", False), "include_app_settings"
         )
         try:
             self.subscriptions = string_list(
@@ -557,7 +557,7 @@ class AzureConnector(BaseConnector):
                 if isinstance(exc, HttpError) and exc.status in (401, 403):
                     hint = (
                         " (needs Microsoft.Web/sites/config/list/action; "
-                        "set include_app_settings: false to skip app settings)"
+                        "omit include_app_settings or set it to false to skip app settings)"
                     )
                 self.ctx.warn(
                     f"cloud.azure: appsettings {failure_summary(exc)} for {rid}{hint}", incomplete=True
@@ -658,6 +658,39 @@ class AzureConnector(BaseConnector):
         self.ctx.warn("cloud.azure: Foundry agent page limit reached", incomplete=True)
 
     # -------------------------------------------------------------- analyze
+    @staticmethod
+    def _index_resource_identities(rec: dict[str, Any], identities: dict[str, str]) -> None:
+        if str(rec.get("type", "")).lower() == "microsoft.managedidentity/userassignedidentities":
+            pid = get_path(rec, "properties.principalId")
+            if pid:
+                identities[str(pid)] = str(rec.get("name"))
+        sys_pid = get_path(rec, "identity.principalId")
+        if sys_pid:
+            identities[str(sys_pid)] = f"{rec.get('name')} (system-assigned)"
+
+    @staticmethod
+    def _index_account_attachment(
+        kind: str,
+        rec: dict[str, Any],
+        deployments: dict[str, list[dict[str, Any]]],
+        diagnostics: dict[str, list[dict[str, Any]] | None],
+    ) -> None:
+        account = rec.get("_account")
+        if not isinstance(account, str) or not account:
+            raise ValueError("_account")
+        if kind == "deployment":
+            if not isinstance(rec.get("properties", {}), dict):
+                raise ValueError("properties")
+            deployments.setdefault(account, []).append(rec)
+            return
+        settings = rec.get("settings")
+        if settings is not None and (
+            not isinstance(settings, list) or any(not isinstance(item, dict) for item in settings)
+        ):
+            raise ValueError("settings")
+        unknown = rec.get("coverage") == "unknown" or settings is None
+        diagnostics[account] = None if unknown else settings
+
     def analyze(self, records: Iterable[dict[str, Any]]) -> Iterable[Finding]:
         identities: dict[str, str] = {}
         deployments: dict[str, list[dict[str, Any]]] = {}
@@ -671,30 +704,10 @@ class AzureConnector(BaseConnector):
                 continue
             try:
                 if kind == "resource":
-                    if str(rec.get("type", "")).lower() == "microsoft.managedidentity/userassignedidentities":
-                        pid = get_path(rec, "properties.principalId")
-                        if pid:
-                            identities[str(pid)] = str(rec.get("name"))
-                    sys_pid = get_path(rec, "identity.principalId")
-                    if sys_pid:
-                        identities[str(sys_pid)] = f"{rec.get('name')} (system-assigned)"
+                    self._index_resource_identities(rec, identities)
                     resources.append(rec)
                 elif kind in {"deployment", "diagnostics"}:
-                    if not isinstance(rec.get("_account"), str) or not rec["_account"]:
-                        raise ValueError("_account")
-                    if kind == "deployment":
-                        if not isinstance(rec.get("properties", {}), dict):
-                            raise ValueError("properties")
-                        deployments.setdefault(rec["_account"], []).append(rec)
-                    else:
-                        settings = rec.get("settings")
-                        if settings is not None and (
-                            not isinstance(settings, list)
-                            or any(not isinstance(item, dict) for item in settings)
-                        ):
-                            raise ValueError("settings")
-                        unknown = rec.get("coverage") == "unknown" or settings is None
-                        diagnostics[rec["_account"]] = None if unknown else settings
+                    self._index_account_attachment(kind, rec, deployments, diagnostics)
                 else:
                     others.append(rec)
             except RECORD_ERRORS:

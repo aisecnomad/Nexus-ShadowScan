@@ -215,13 +215,22 @@ def _azure(index: Any, post: Any, **config: Any) -> AzureConnector:
 def test_azure_appsettings_permission_denial_is_a_bounded_warning_that_names_the_permission(index, status):
     denied = HttpError(status, "https://management.azure.com/x")
     good = {"properties": {"OPENAI_API_KEY": SECRET}}
-    connector = _azure(index, [denied, good])
+    connector = _azure(index, [denied, good], include_app_settings=True)
     records = list(connector.collect())
     assert [r["name"] for r in records if r["_kind"] == "appsettings"] == ["b"]
     (warning,) = connector.ctx.stats.warnings
     assert f"HTTP {status}" in warning and f"{WEB_APP}/a" in warning
     assert "Microsoft.Web/sites/config/list/action" in warning and "include_app_settings" in warning
     assert connector.ctx.stats.incomplete
+
+
+def test_azure_include_app_settings_defaults_to_false_and_skips_the_appsettings_api(index):
+    connector = _azure(index, [])
+    assert connector.include_app_settings is False
+    records = list(connector.collect())
+    assert [r["_kind"] for r in records] == ["resource", "resource"]
+    assert connector.http.post_json.call_count == 1  # the Resource Graph query only
+    assert connector.ctx.stats.warnings == []
 
 
 def test_azure_include_app_settings_false_never_calls_the_appsettings_api(index):
@@ -234,7 +243,7 @@ def test_azure_include_app_settings_false_never_calls_the_appsettings_api(index)
 
 def test_azure_appsettings_values_never_reach_findings_or_dumps(index):
     settings = {"properties": {"OPENAI_API_KEY": SECRET, "CUSTOM_BLOB": OPAQUE}}
-    connector = _azure(index, [settings, settings])
+    connector = _azure(index, [settings, settings], include_app_settings=True)
     records = list(connector.collect())
     dumped = json.dumps(sanitize(records))
     assert SECRET not in dumped and OPAQUE not in dumped and REDACTED in dumped
@@ -245,7 +254,7 @@ def test_azure_appsettings_values_never_reach_findings_or_dumps(index):
         assert SECRET not in text and OPAQUE not in text
 
 
-def test_azure_app_settings_option_help_names_the_permission_and_the_opt_out():
+def test_azure_app_settings_option_help_names_the_permission_and_the_opt_in():
     help_text = AzureConnector.config_keys["include_app_settings"]
     assert "Microsoft.Web/sites/config/list/action" in help_text
-    assert "plaintext" in help_text and "false skips" in help_text
+    assert "plaintext" in help_text and "default false" in help_text and "true enables" in help_text

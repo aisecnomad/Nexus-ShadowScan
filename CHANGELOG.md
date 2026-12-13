@@ -8,6 +8,10 @@ explain operator migrations. Earlier per-change entries are preserved in the
 
 ## Unreleased
 
+- Azure scans skip App Service settings by default. Set
+  `include_app_settings: true` to inspect Web and Function App settings with
+  `Microsoft.Web/sites/config/list/action`. The AWS collector and analyzer
+  now live in separate modules.
 - Saved process inventories distinguish Gemini exchange commands and add
   evidence for explicit inference, tool and server entry points.
 - Code scans now resolve local plugin references and C# raw strings more

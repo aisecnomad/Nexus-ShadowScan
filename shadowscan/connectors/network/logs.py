@@ -539,6 +539,46 @@ class NetworkLogConnector(BaseConnector, _NoDump):
         if not saw:
             self.ctx.error(f"network.logs: {name}: empty export")
 
+    @staticmethod
+    def _parse_zeek_directive(
+        line: str,
+        separator: str,
+        set_separator: str,
+        zeek_fields: list[str] | None,
+        zeek_path: str,
+    ) -> tuple[str, str, list[str] | None, str]:
+        directive, _, value = line.partition(separator if line.startswith("#fields") else " ")
+        if line.startswith("#separator"):
+            separator = _zeek_escape(line.split(" ", 1)[1]) if " " in line else "\t"
+        elif line.startswith("#set_separator"):
+            set_separator = line.split(separator, 1)[1] if separator in line else ","
+        elif directive == "#fields":
+            zeek_fields = value.split(separator)
+        elif line.startswith("#path"):
+            zeek_path = line.split(separator, 1)[1].strip() if separator in line else ""
+        return separator, set_separator, zeek_fields, zeek_path
+
+    def _parse_zeek_row(
+        self,
+        line: str,
+        source_name: str,
+        number: int,
+        zeek_fields: list[str],
+        zeek_path: str,
+        separator: str,
+        set_separator: str,
+    ) -> Iterator[dict[str, Any]]:
+        values = line.split(separator)
+        if len(values) != len(zeek_fields):
+            self.ctx.warn(f"network.logs: {source_name}: malformed Zeek line {number}")
+            return
+        row: dict[str, Any] = {"_path": zeek_path}
+        for key, value in zip(zeek_fields, values, strict=True):
+            if value in {"-", "(empty)"}:
+                continue
+            row[key] = value.split(set_separator) if key in {"answers", "TTLs"} else value
+        yield from self._normalise(row, source_name)
+
     def _text_lines(self, source: Path, budget: Any, suffix: str) -> Iterator[dict[str, Any]]:
         lines = self._iter_bounded_lines(source, budget, compressed=suffix == ".gz")
         zeek_fields: list[str] | None = None
@@ -553,35 +593,22 @@ class NetworkLogConnector(BaseConnector, _NoDump):
                 continue
             saw = True
             if line.startswith("#"):
-                directive, _, value = line.partition(separator if line.startswith("#fields") else " ")
-                if line.startswith("#separator"):
-                    separator = _zeek_escape(line.split(" ", 1)[1]) if " " in line else "\t"
-                    if not separator:
-                        # str.split("") raises ValueError; one malformed header must not
-                        # abort the connector and lose the other log files. Fail this file closed.
-                        self.ctx.warn(f"network.logs: {source.name}: empty Zeek #separator", incomplete=True)
-                        return
-                elif line.startswith("#set_separator"):
-                    set_separator = line.split(separator, 1)[1] if separator in line else ","
-                elif directive == "#fields":
-                    zeek_fields = value.split(separator)
-                elif line.startswith("#path"):
-                    zeek_path = line.split(separator, 1)[1].strip() if separator in line else ""
+                separator, set_separator, zeek_fields, zeek_path = self._parse_zeek_directive(
+                    line, separator, set_separator, zeek_fields, zeek_path
+                )
+                if not separator:
+                    # str.split("") raises ValueError; one malformed header must not
+                    # abort the connector and lose the other log files. Fail this file closed.
+                    self.ctx.warn(f"network.logs: {source.name}: empty Zeek #separator", incomplete=True)
+                    return
                 continue
             if line.lstrip().startswith("{"):
                 yield from self._json_rows([line], f"{source.name} line {number}")
                 continue
             if zeek_fields is not None:
-                values = line.split(separator)
-                if len(values) != len(zeek_fields):
-                    self.ctx.warn(f"network.logs: {source.name}: malformed Zeek line {number}")
-                    continue
-                row: dict[str, Any] = {"_path": zeek_path}
-                for key, value in zip(zeek_fields, values, strict=True):
-                    if value in {"-", "(empty)"}:
-                        continue
-                    row[key] = value.split(set_separator) if key in {"answers", "TTLs"} else value
-                yield from self._normalise(row, source.name)
+                yield from self._parse_zeek_row(
+                    line, source.name, number, zeek_fields, zeek_path, separator, set_separator
+                )
                 continue
             tokens = line.split()
             if tokens and tokens[0] == "version" and "srcaddr" in tokens:
@@ -800,145 +827,173 @@ class NetworkLogConnector(BaseConnector, _NoDump):
             self._host_cache[host] = best
         return best
 
-    def analyze(self, records: Iterable[dict[str, Any]]) -> Iterable[Finding]:
-        contacts: dict[tuple[str, str], _Contact] = {}
-        dns = _DNSStore()
-        sni_by_uid: dict[_TLSKey, _TLSIdentity] = {}
-        pairs: dict[_PairKey, _Pair] = {}
-        times_used = 0
-        extra_buckets = 0
-        dropped_pairs = dropped_clients = dropped_tls = dropped_ja4 = 0
-        clients: set[str] = set()
-        for rec in records:
-            self.ctx.examined()
-            kind = rec.get("kind")
-            client = _address(rec.get("client"))
-            context = rec.get("context") or ("", "", "")
-            server = _address(rec.get("server")) if rec.get("server") else None
-            if client not in clients:
-                if len(clients) >= _MAX_CLIENTS:
-                    dropped_clients += 1
-                    continue
-                clients.add(client)
-            ts = rec.get("ts")
-            if kind in {"dns", "tls"}:
-                host = str(rec.get("query") if kind == "dns" else rec.get("sni"))
-                match = self._service(host)
-                signature = match.signature.id if match else ""
-                unretained = False
-                if kind == "dns":
-                    ttl = rec.get("ttl")
-                    window = (
-                        (ts, ts + min(ttl, self.dns_max_ttl) + self.dns_clock_skew)
-                        if ts is not None and ttl is not None and ttl > 0
-                        else None
-                    )
-                    if ts is None:
-                        ttl = None  # validity unknown, as without a TTL
-                    named = host if match else ""
-                    for address in rec.get("answers") or []:
-                        if not dns.add((context, client, address), signature, named, window, ttl):
-                            unretained = True
-                elif rec.get("uid"):
-                    # Scope UIDs to the observation vantage as well as client.
-                    # Keep non-AI SNI as negative evidence before DNS fallback.
-                    uid_key = (context, client, str(rec["uid"]))
-                    identity = sni_by_uid.get(uid_key)
-                    if identity is not None:
-                        identity.observe(server, rec.get("port"), signature)
-                    elif len(sni_by_uid) < _MAX_PAIRS:
-                        sni_by_uid[uid_key] = _TLSIdentity(server, rec.get("port"), signature)
-                    else:
-                        dropped_tls += 1
-                if match is None:
-                    continue
-                c = self._contact(contacts, client, match.signature.id, context)
-                if len(c.hosts) < _MAX_HOSTS_PER_FINDING or host in c.hosts:
-                    c.hosts[host] += 1
-                if kind == "dns":
-                    c.dns_queries += 1
-                    if ts is None or rec.get("ttl") is None:
-                        c.limitations.add("DNS observations without timestamp or TTL cannot attribute flows")
-                    if unretained:
-                        c.limitations.add(_DNS_OVERFLOW)
-                else:
-                    c.tls_connections += 1
-                    if rec.get("ja4"):
-                        fingerprint, source_field = rec["ja4"]
-                        ja4 = (
-                            fingerprint,
-                            source_field,
-                            context,
-                            str(rec["uid"]) if rec.get("uid") else None,
-                        )
-                        if not c.ja4_incomplete and (ja4 in c.ja4 or len(c.ja4) < _MAX_JA4_PER_CONTACT):
-                            c.ja4.add(ja4)
-                        else:
-                            dropped_ja4 += 1
-                            c.ja4_incomplete = True
-                            c.ja4.clear()
-                            c.limitations.add(
-                                "JA4 metadata omitted because observation storage was incomplete"
-                            )
-                    if ts is not None and len(c.times) < _MAX_TIMES and times_used < _MAX_TOTAL_TIMES:
-                        c.times.append(ts)
-                        times_used += 1
-                _seen(c, ts)
-                continue
-            if kind == "flow":
-                uid = str(rec["uid"]) if rec.get("uid") else None
-                key = (context, client, str(server), rec.get("port"), uid)
-                pair = pairs.get(key)
-                if pair is None:
-                    if len(pairs) >= _MAX_PAIRS:
-                        dropped_pairs += 1
-                        continue
-                    pair = pairs[key] = _Pair()
-                bytes_out = int(rec.get("bytes_out") or 0)
-                bytes_in = int(rec.get("bytes_in") or 0)
-                pair.flows += 1
-                pair.bytes_out += bytes_out
-                pair.bytes_in += bytes_in
-                if ts is None:
-                    pair.untimed_flows += 1
-                    pair.untimed_bytes_out += bytes_out
-                    pair.untimed_bytes_in += bytes_in
-                    continue
-                pair.first = ts if pair.first is None else min(pair.first, ts)
-                pair.last = ts if pair.last is None else max(pair.last, ts)
-                if len(pair.times) < _MAX_TIMES and times_used < _MAX_TOTAL_TIMES:
-                    pair.times.append(ts)
-                    times_used += 1
-                # Keep flow times apart, coarsening rather than dropping: a
-                # bucket attributes through DNS only when one answer is valid
-                # for its whole interval, so stale bytes never move into a
-                # fresh answer's window (_attribute_flows).
-                bucket = pair.buckets.get(pair.key(ts))
-                while (
-                    bucket is None
-                    and pair.buckets
-                    and (len(pair.buckets) >= _MAX_BUCKETS_PER_PAIR or extra_buckets >= _MAX_TOTAL_BUCKETS)
-                ):
-                    extra_buckets -= pair.coarsen()
-                    bucket = pair.buckets.get(pair.key(ts))
-                if bucket is None:
-                    if pair.buckets:
-                        extra_buckets += 1
-                    bucket = pair.buckets[pair.key(ts)] = _Bucket(ts, ts)
-                bucket.first = min(bucket.first, ts)
-                bucket.last = max(bucket.last, ts)
-                bucket.flows += 1
-                bucket.bytes_out += bytes_out
-                bucket.bytes_in += bytes_in
-        # A record limit, or a defect whose client is unknown, may have
-        # discarded a DNS or TLS record contradicting any client's attribution.
-        # A defect in a record with a known client only affects that client.
-        input_incomplete = (
-            self._limit_reported
-            or self._global_defect
-            or (self.ctx.diagnostics_recorded() > self._scoped_diagnostics)
+    def _record_dns(
+        self,
+        dns: _DNSStore,
+        rec: dict[str, Any],
+        context: _Context,
+        client: str,
+        signature: str,
+        named: str,
+        ts: float | None,
+    ) -> bool:
+        ttl = rec.get("ttl")
+        window = (
+            (ts, ts + min(ttl, self.dns_max_ttl) + self.dns_clock_skew)
+            if ts is not None and ttl is not None and ttl > 0
+            else None
         )
-        defect_clients = self._defect_clients
+        if ts is None:
+            ttl = None  # validity unknown, as without a TTL
+        unretained = False
+        for address in rec.get("answers") or []:
+            if not dns.add((context, client, address), signature, named, window, ttl):
+                unretained = True
+        return unretained
+
+    @staticmethod
+    def _record_tls_uid(
+        sni_by_uid: dict[_TLSKey, _TLSIdentity],
+        context: _Context,
+        client: str,
+        server: str | None,
+        rec: dict[str, Any],
+        signature: str,
+    ) -> bool:
+        # Scope UIDs to the observation vantage as well as client.
+        # Keep non-AI SNI as negative evidence before DNS fallback.
+        uid_key = (context, client, str(rec["uid"]))
+        identity = sni_by_uid.get(uid_key)
+        if identity is not None:
+            identity.observe(server, rec.get("port"), signature)
+            return True
+        if len(sni_by_uid) < _MAX_PAIRS:
+            sni_by_uid[uid_key] = _TLSIdentity(server, rec.get("port"), signature)
+            return True
+        return False
+
+    @staticmethod
+    def _record_ja4(c: _Contact, rec: dict[str, Any], context: _Context) -> int:
+        if not rec.get("ja4"):
+            return 0
+        fingerprint, source_field = rec["ja4"]
+        ja4 = (
+            fingerprint,
+            source_field,
+            context,
+            str(rec["uid"]) if rec.get("uid") else None,
+        )
+        if not c.ja4_incomplete and (ja4 in c.ja4 or len(c.ja4) < _MAX_JA4_PER_CONTACT):
+            c.ja4.add(ja4)
+            return 0
+        c.ja4_incomplete = True
+        c.ja4.clear()
+        c.limitations.add("JA4 metadata omitted because observation storage was incomplete")
+        return 1
+
+    def _ingest_dns_or_tls(
+        self,
+        rec: dict[str, Any],
+        kind: str,
+        client: str,
+        context: _Context,
+        server: str | None,
+        ts: float | None,
+        contacts: dict[tuple[str, str], _Contact],
+        dns: _DNSStore,
+        sni_by_uid: dict[_TLSKey, _TLSIdentity],
+        counters: list[int],
+    ) -> None:
+        host = str(rec.get("query") if kind == "dns" else rec.get("sni"))
+        match = self._service(host)
+        signature = match.signature.id if match else ""
+        unretained = False
+        if kind == "dns":
+            unretained = self._record_dns(dns, rec, context, client, signature, host if match else "", ts)
+        elif rec.get("uid") and not self._record_tls_uid(sni_by_uid, context, client, server, rec, signature):
+            counters[2] += 1  # dropped_tls
+        if match is None:
+            return
+        c = self._contact(contacts, client, match.signature.id, context)
+        if len(c.hosts) < _MAX_HOSTS_PER_FINDING or host in c.hosts:
+            c.hosts[host] += 1
+        if kind == "dns":
+            c.dns_queries += 1
+            if ts is None or rec.get("ttl") is None:
+                c.limitations.add("DNS observations without timestamp or TTL cannot attribute flows")
+            if unretained:
+                c.limitations.add(_DNS_OVERFLOW)
+        else:
+            c.tls_connections += 1
+            counters[3] += self._record_ja4(c, rec, context)  # dropped_ja4
+            if ts is not None and len(c.times) < _MAX_TIMES and counters[0] < _MAX_TOTAL_TIMES:
+                c.times.append(ts)
+                counters[0] += 1  # times_used
+        _seen(c, ts)
+
+    @staticmethod
+    def _ingest_flow(
+        rec: dict[str, Any],
+        client: str,
+        context: _Context,
+        server: str | None,
+        ts: float | None,
+        pairs: dict[_PairKey, _Pair],
+        counters: list[int],
+    ) -> None:
+        uid = str(rec["uid"]) if rec.get("uid") else None
+        key = (context, client, str(server), rec.get("port"), uid)
+        pair = pairs.get(key)
+        if pair is None:
+            if len(pairs) >= _MAX_PAIRS:
+                counters[4] += 1  # dropped_pairs
+                return
+            pair = pairs[key] = _Pair()
+        bytes_out = int(rec.get("bytes_out") or 0)
+        bytes_in = int(rec.get("bytes_in") or 0)
+        pair.flows += 1
+        pair.bytes_out += bytes_out
+        pair.bytes_in += bytes_in
+        if ts is None:
+            pair.untimed_flows += 1
+            pair.untimed_bytes_out += bytes_out
+            pair.untimed_bytes_in += bytes_in
+            return
+        pair.first = ts if pair.first is None else min(pair.first, ts)
+        pair.last = ts if pair.last is None else max(pair.last, ts)
+        if len(pair.times) < _MAX_TIMES and counters[0] < _MAX_TOTAL_TIMES:
+            pair.times.append(ts)
+            counters[0] += 1
+        # Keep flow times apart, coarsening rather than dropping: a
+        # bucket attributes through DNS only when one answer is valid
+        # for its whole interval, so stale bytes never move into a
+        # fresh answer's window (_attribute_flows).
+        bucket = pair.buckets.get(pair.key(ts))
+        while (
+            bucket is None
+            and pair.buckets
+            and (len(pair.buckets) >= _MAX_BUCKETS_PER_PAIR or counters[1] >= _MAX_TOTAL_BUCKETS)
+        ):
+            counters[1] -= pair.coarsen()  # extra_buckets
+            bucket = pair.buckets.get(pair.key(ts))
+        if bucket is None:
+            if pair.buckets:
+                counters[1] += 1
+            bucket = pair.buckets[pair.key(ts)] = _Bucket(ts, ts)
+        bucket.first = min(bucket.first, ts)
+        bucket.last = max(bucket.last, ts)
+        bucket.flows += 1
+        bucket.bytes_out += bytes_out
+        bucket.bytes_in += bytes_in
+
+    def _warn_storage_drops(
+        self,
+        dropped_clients: int,
+        dropped_pairs: int,
+        dropped_tls: int,
+        dns_dropped: int,
+        dropped_ja4: int,
+    ) -> None:
         if dropped_clients:
             self.ctx.warn(
                 f"network.logs: {dropped_clients:,} record(s) from clients beyond the first {_MAX_CLIENTS:,} "
@@ -954,13 +1009,13 @@ class NetworkLogConnector(BaseConnector, _NoDump):
                 f"network.logs: {dropped_tls:,} TLS record(s) beyond {_MAX_PAIRS:,} client/UID identities "
                 "were not retained for flow attribution"
             )
-        if dns.dropped:
+        if dns_dropped:
             # Every finding is still reported: an AI answer that was not kept
             # still counts as a DNS query, and the affected findings carry a
             # limitation. Only flows to the affected client addresses lose
             # DNS attribution.
             self.ctx.warn(
-                f"network.logs: {dns.dropped:,} DNS answer(s) exceeded storage bounds; flows to the affected "
+                f"network.logs: {dns_dropped:,} DNS answer(s) exceeded storage bounds; flows to the affected "
                 "client addresses were not attributed through DNS",
                 incomplete=False,
             )
@@ -968,6 +1023,74 @@ class NetworkLogConnector(BaseConnector, _NoDump):
             self.ctx.warn(
                 f"network.logs: {dropped_ja4:,} JA4 observation(s) exceeded per-contact storage bound"
             )
+
+    def _filter_contact_ja4(
+        self,
+        c: _Contact,
+        sni_by_uid: dict[_TLSKey, _TLSIdentity],
+        input_incomplete: bool,
+        defect_clients: set[str],
+    ) -> None:
+        if input_incomplete or c.client in defect_clients:
+            c.ja4.clear()
+        fingerprint_sets: dict[tuple[_Context, str], set[str]] = {}
+        for value, _, context, uid in c.ja4:
+            if uid is not None:
+                fingerprint_sets.setdefault((context, uid), set()).add(value)
+        conflicting = {key for key, values in fingerprint_sets.items() if len(values) > 1}
+        if conflicting:
+            self.ctx.warn("network.logs: conflicting JA4 fingerprints for a client/UID were omitted")
+        # Direct TLS fingerprints are context only; conflicting UID identity
+        # must not attach one endpoint's fingerprint to another endpoint.
+        c.ja4 = {
+            item
+            for item in c.ja4
+            if item[3] is None
+            or (
+                (identity := sni_by_uid.get((item[2], c.client, item[3]))) is not None
+                and not identity.ambiguous
+                and identity.signature == c.signature
+                and (item[2], item[3]) not in conflicting
+            )
+        }
+
+    def analyze(self, records: Iterable[dict[str, Any]]) -> Iterable[Finding]:
+        contacts: dict[tuple[str, str], _Contact] = {}
+        dns = _DNSStore()
+        sni_by_uid: dict[_TLSKey, _TLSIdentity] = {}
+        pairs: dict[_PairKey, _Pair] = {}
+        # Mutable counters: [times_used, extra_buckets, dropped_tls, dropped_ja4, dropped_pairs]
+        counters = [0, 0, 0, 0, 0]
+        dropped_clients = 0
+        clients: set[str] = set()
+        for rec in records:
+            self.ctx.examined()
+            kind = rec.get("kind")
+            client = _address(rec.get("client"))
+            context = rec.get("context") or ("", "", "")
+            server = _address(rec.get("server")) if rec.get("server") else None
+            if client not in clients:
+                if len(clients) >= _MAX_CLIENTS:
+                    dropped_clients += 1
+                    continue
+                clients.add(client)
+            ts = rec.get("ts")
+            if kind in {"dns", "tls"}:
+                self._ingest_dns_or_tls(
+                    rec, kind, client, context, server, ts, contacts, dns, sni_by_uid, counters
+                )
+            elif kind == "flow":
+                self._ingest_flow(rec, client, context, server, ts, pairs, counters)
+        # A record limit, or a defect whose client is unknown, may have
+        # discarded a DNS or TLS record contradicting any client's attribution.
+        # A defect in a record with a known client only affects that client.
+        input_incomplete = (
+            self._limit_reported
+            or self._global_defect
+            or (self.ctx.diagnostics_recorded() > self._scoped_diagnostics)
+        )
+        defect_clients = self._defect_clients
+        self._warn_storage_drops(dropped_clients, counters[4], counters[2], dns.dropped, counters[3])
         # Malformed/truncated input may have discarded a contradictory DNS or
         # TLS record. Keep direct observations but do not synthesize flow claims.
         ambiguous = 0
@@ -984,7 +1107,7 @@ class NetworkLogConnector(BaseConnector, _NoDump):
                 contacts,
                 {key: pair for key, pair in pairs.items() if key[1] not in defect_clients},
                 sni_by_uid,
-                bool(dropped_tls),
+                bool(counters[2]),
                 dns,
             )
         if ambiguous:
@@ -994,28 +1117,7 @@ class NetworkLogConnector(BaseConnector, _NoDump):
             )
         for c in contacts.values():
             self.ctx.check_deadline()
-            if input_incomplete or c.client in defect_clients:
-                c.ja4.clear()
-            fingerprint_sets: dict[tuple[_Context, str], set[str]] = {}
-            for value, _, context, uid in c.ja4:
-                if uid is not None:
-                    fingerprint_sets.setdefault((context, uid), set()).add(value)
-            conflicting = {key for key, values in fingerprint_sets.items() if len(values) > 1}
-            if conflicting:
-                self.ctx.warn("network.logs: conflicting JA4 fingerprints for a client/UID were omitted")
-            # Direct TLS fingerprints are context only; conflicting UID identity
-            # must not attach one endpoint's fingerprint to another endpoint.
-            c.ja4 = {
-                item
-                for item in c.ja4
-                if item[3] is None
-                or (
-                    (identity := sni_by_uid.get((item[2], c.client, item[3]))) is not None
-                    and not identity.ambiguous
-                    and identity.signature == c.signature
-                    and (item[2], item[3]) not in conflicting
-                )
-            }
+            self._filter_contact_ja4(c, sni_by_uid, input_incomplete, defect_clients)
             yield self._finding(c, ambiguous)
 
     @staticmethod
@@ -1030,6 +1132,90 @@ class NetworkLogConnector(BaseConnector, _NoDump):
             c.mixed_contexts = True
         c.context = c.context if c.context is not None else context
         return c
+
+    def _attribute_ollama_pair(
+        self,
+        contacts: dict[tuple[str, str], _Contact],
+        context: _Context,
+        client: str,
+        server: str,
+        port: int | None,
+        pair: _Pair,
+        dns: _DNSStore,
+    ) -> None:
+        # The service port does not depend on DNS storage; a client
+        # whose answers were not all retained is disclosed.
+        if port != _OLLAMA_PORT or self.index.get("provider.ollama") is None:
+            return
+        c = self._contact(contacts, client, "provider.ollama", context)
+        c.hosts[f"{server}:{port}"] += pair.flows
+        self._count(c, pair.flows, pair.bytes_out, pair.bytes_in, pair.first, pair.last)
+        c.times.extend(pair.times[: max(0, _MAX_TIMES - len(c.times))])
+        if client in dns.dropped_clients:
+            c.limitations.add(_DNS_UNRETAINED)
+
+    def _attribute_dns_pair(
+        self,
+        contacts: dict[tuple[str, str], _Contact],
+        context: _Context,
+        client: str,
+        server: str,
+        pair: _Pair,
+        local: _AddressDNS,
+    ) -> int:
+        if local.lossy:
+            for signature in sorted(local.signatures):
+                self._contact(contacts, client, signature, context).limitations.add(_DNS_OVERFLOW)
+            return 0
+        if pair.untimed_flows:
+            for signature in sorted(local.signatures):
+                self._contact(contacts, client, signature, context).limitations.add(
+                    "Flow records without timestamps cannot be attributed through DNS"
+                )
+        ambiguous = 0
+        attributed: dict[float, _Contact] = {}
+        for key, bucket in pair.buckets.items():
+            signatures = {
+                signature
+                for (signature, _), spans in local.spans.items()
+                if _overlaps(spans, bucket.first, bucket.last)
+            }
+            if signatures:
+                # An answer with unknown validity may be conflicting; it
+                # cannot safely be assumed expired or outside this window.
+                signatures |= local.unknown
+            if signatures - {""} and (len(signatures) > 1 or "" in signatures):
+                ambiguous += bucket.flows
+                continue
+            if not signatures or "" in signatures:
+                continue
+            signature = next(iter(signatures))
+            c = self._contact(contacts, client, signature, context)
+            valid = [
+                (host, span)
+                for (owner, host), spans in local.spans.items()
+                if owner == signature
+                and (span := _span_at(spans, bucket.first)) is not None
+                and bucket.last < span.end
+            ]
+            if not valid:
+                c.limitations.add(
+                    "Flows grouped across a DNS validity boundary were not attributed through DNS"
+                )
+                continue
+            attributed[key] = c
+            for host in sorted({host for host, _ in valid}):
+                if len(c.hosts) < _MAX_HOSTS_PER_FINDING or host in c.hosts:
+                    c.hosts[host] += bucket.flows
+            if _PROVENANCE_SAMPLED not in c.limitations:
+                self._provenance(c, valid, server, bucket, context)
+            self._count(c, bucket.flows, bucket.bytes_out, bucket.bytes_in, bucket.first, bucket.last)
+            c.flows_by_dns += bucket.flows
+        for when in pair.times if attributed else ():
+            owner = attributed.get(pair.key(when))
+            if owner is not None and len(owner.times) < _MAX_TIMES:
+                owner.times.append(when)
+        return ambiguous
 
     def _attribute_flows(
         self,
@@ -1069,67 +1255,9 @@ class NetworkLogConnector(BaseConnector, _NoDump):
                 continue
             local = dns.addresses.get((context, client, server))
             if local is None:
-                # The service port does not depend on DNS storage; a client
-                # whose answers were not all retained is disclosed.
-                if port == _OLLAMA_PORT and self.index.get("provider.ollama") is not None:
-                    c = self._contact(contacts, client, "provider.ollama", context)
-                    c.hosts[f"{server}:{port}"] += pair.flows
-                    self._count(c, pair.flows, pair.bytes_out, pair.bytes_in, pair.first, pair.last)
-                    c.times.extend(pair.times[: max(0, _MAX_TIMES - len(c.times))])
-                    if client in dns.dropped_clients:
-                        c.limitations.add(_DNS_UNRETAINED)
+                self._attribute_ollama_pair(contacts, context, client, server, port, pair, dns)
                 continue
-            if local.lossy:
-                for signature in sorted(local.signatures):
-                    self._contact(contacts, client, signature, context).limitations.add(_DNS_OVERFLOW)
-                continue
-            if pair.untimed_flows:
-                for signature in sorted(local.signatures):
-                    self._contact(contacts, client, signature, context).limitations.add(
-                        "Flow records without timestamps cannot be attributed through DNS"
-                    )
-            attributed: dict[float, _Contact] = {}
-            for key, bucket in pair.buckets.items():
-                signatures = {
-                    signature
-                    for (signature, _), spans in local.spans.items()
-                    if _overlaps(spans, bucket.first, bucket.last)
-                }
-                if signatures:
-                    # An answer with unknown validity may be conflicting; it
-                    # cannot safely be assumed expired or outside this window.
-                    signatures |= local.unknown
-                if signatures - {""} and (len(signatures) > 1 or "" in signatures):
-                    ambiguous += bucket.flows
-                    continue
-                if not signatures or "" in signatures:
-                    continue
-                signature = next(iter(signatures))
-                c = self._contact(contacts, client, signature, context)
-                valid = [
-                    (host, span)
-                    for (owner, host), spans in local.spans.items()
-                    if owner == signature
-                    and (span := _span_at(spans, bucket.first)) is not None
-                    and bucket.last < span.end
-                ]
-                if not valid:
-                    c.limitations.add(
-                        "Flows grouped across a DNS validity boundary were not attributed through DNS"
-                    )
-                    continue
-                attributed[key] = c
-                for host in sorted({host for host, _ in valid}):
-                    if len(c.hosts) < _MAX_HOSTS_PER_FINDING or host in c.hosts:
-                        c.hosts[host] += bucket.flows
-                if _PROVENANCE_SAMPLED not in c.limitations:
-                    self._provenance(c, valid, server, bucket, context)
-                self._count(c, bucket.flows, bucket.bytes_out, bucket.bytes_in, bucket.first, bucket.last)
-                c.flows_by_dns += bucket.flows
-            for when in pair.times if attributed else ():
-                owner = attributed.get(pair.key(when))
-                if owner is not None and len(owner.times) < _MAX_TIMES:
-                    owner.times.append(when)
+            ambiguous += self._attribute_dns_pair(contacts, context, client, server, pair, local)
         return ambiguous
 
     @staticmethod
@@ -1170,31 +1298,25 @@ class NetworkLogConnector(BaseConnector, _NoDump):
         _seen(c, first)
         _seen(c, last)
 
-    def _finding(self, c: _Contact, ambiguous: int) -> Finding:
-        sig = self.index.get(c.signature)
-        product = sig.name if sig else c.signature
-        hosts = [h for h, _ in c.hosts.most_common(5)]
-        f = Finding(
-            surface=Surface.NETWORK,
-            connector=self.name,
-            kind=Kind.NETWORK_CONTACT,
-            title=f"AI service contacted: {product} ({', '.join(hosts[:2]) or 'by address'}) from {c.client}",
-            resource=f"network:{self.label}:{c.client}:{c.signature}",
-            resource_type="network-contact",
-            provider="network",
-            account=self.label,
-            first_seen=_iso(c.first),
-            last_seen=_iso(c.last),
-        )
-        if sig is not None:
-            if sig.category == "provider":
-                f.add_model_provider(sig.id)
-            else:
-                f.add_framework(sig.id)
-            for capability in sig.capabilities:
-                f.add_capability(capability)
-            for tag in sig.tags:
-                f.add_tag(tag)
+    @staticmethod
+    def _apply_signature_traits(f: Finding, sig: Any) -> None:
+        if sig is None:
+            return
+        if sig.category == "provider":
+            f.add_model_provider(sig.id)
+        else:
+            f.add_framework(sig.id)
+        for capability in sig.capabilities:
+            f.add_capability(capability)
+        for tag in sig.tags:
+            f.add_tag(tag)
+        if sig.agent_indicator and sig.category != "identity-app":
+            # A coding agent's, MCP server's or agent platform's own service.
+            f.metadata["agent_indicators"] = 1
+            f.add_tag("agent-service")
+
+    @staticmethod
+    def _add_contact_evidence(f: Finding, c: _Contact, hosts: list[str]) -> None:
         if c.dns_queries:
             f.add_evidence(
                 Evidence(
@@ -1231,10 +1353,9 @@ class NetworkLogConnector(BaseConnector, _NoDump):
                     signature=c.signature,
                 )
             )
-        if sig is not None and sig.agent_indicator and sig.category != "identity-app":
-            # A coding agent's, MCP server's or agent platform's own service.
-            f.metadata["agent_indicators"] = 1
-            f.add_tag("agent-service")
+
+    @staticmethod
+    def _apply_cadence(f: Finding, c: _Contact, sig: Any) -> None:
         cadence = loop_cadence([] if c.mixed_contexts else c.times)
         if c.mixed_contexts:
             c.limitations.add(
@@ -1255,6 +1376,28 @@ class NetworkLogConnector(BaseConnector, _NoDump):
                 )
             )
             f.metadata["agent_indicators"] = f.metadata.get("agent_indicators", 0) + 1
+        if cadence.loops:
+            f.metadata["loop_cadence"] = {"loops": cadence.loops, "longest": cadence.longest}
+
+    def _finding(self, c: _Contact, ambiguous: int) -> Finding:
+        sig = self.index.get(c.signature)
+        product = sig.name if sig else c.signature
+        hosts = [h for h, _ in c.hosts.most_common(5)]
+        f = Finding(
+            surface=Surface.NETWORK,
+            connector=self.name,
+            kind=Kind.NETWORK_CONTACT,
+            title=f"AI service contacted: {product} ({', '.join(hosts[:2]) or 'by address'}) from {c.client}",
+            resource=f"network:{self.label}:{c.client}:{c.signature}",
+            resource_type="network-contact",
+            provider="network",
+            account=self.label,
+            first_seen=_iso(c.first),
+            last_seen=_iso(c.last),
+        )
+        self._apply_signature_traits(f, sig)
+        self._add_contact_evidence(f, c, hosts)
+        self._apply_cadence(f, c, sig)
         f.metadata.update(
             {
                 "client": c.client,
@@ -1286,8 +1429,6 @@ class NetworkLogConnector(BaseConnector, _NoDump):
             c.limitations.add("JA4 describes a TLS client stack, not AI use, agency or a unique application")
         if c.limitations:
             f.metadata["limitations"] = sorted(c.limitations)
-        if cadence.loops:
-            f.metadata["loop_cadence"] = {"loops": cadence.loops, "longest": cadence.longest}
         if ambiguous:
             f.metadata["ambiguous_flows_in_input"] = ambiguous
         return finalize(f, self.index)

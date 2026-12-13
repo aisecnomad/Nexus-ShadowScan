@@ -171,12 +171,12 @@ for the pipeline, the package layout, and the connector contract.
 | **Fleet operations** | Merge reports, dashboard, diff for drift detection, control evidence |
 | **CI/CD integration** | GitHub Actions SARIF upload, deterministic exit codes, drift gating |
 | **Fail-closed design** | Errors, timeouts and unbounded gaps produce exit 3 (incomplete), never a smaller clean report. Bounded gaps are budgeted (2% of entries by default, at most 100 per scan root) and always counted in the report |
-| **Credential safety** | Known credential formats redacted before persistence; secret stores read for names and metadata only (Azure App Service settings are read and redacted) |
+| **Credential safety** | Known credential formats redacted before persistence; secret stores read for names and metadata only (Azure App Service settings are opt-in and redacted when enabled) |
 
 ## Data handling and safety
 
 * Known credential formats, sensitive configuration fields, and credential-bearing URLs are **redacted** before findings or sanitized record exports are persisted. Redaction cannot identify every arbitrary secret; reports still contain security-sensitive inventory data, so treat them as confidential.
-* Secret stores (AWS Secrets Manager and Systems Manager Parameter Store, Google Secret Manager, OCI Vault) are read for **names and metadata only**. By default the Azure collector also reads App Service application settings: that call returns plaintext values and needs `Microsoft.Web/sites/config/list/action`, a Contributor-class permission that Reader lacks; the values are checked for credentials and redacted before persistence. Set `include_app_settings: false` to skip the call and the permission.
+* Secret stores (AWS Secrets Manager and Systems Manager Parameter Store, Google Secret Manager, OCI Vault) are read for **names and metadata only**. Azure App Service application settings are skipped by default (`include_app_settings: false`) so a standard Reader identity works without Contributor-class permissions. Opting in with `include_app_settings: true` calls `config/appsettings/list`, which returns plaintext values and requires `Microsoft.Web/sites/config/list/action`; values are checked for credentials in memory and redacted before persistence.
 * JWTs are never persisted; findings reference a truncated hash.
 * Scanned repositories, exports, and logs are parsed as data. ShadowScan never launches a discovered MCP server, runs a package manager to read a lockfile, or executes or unpickles a model file it finds.
 * Built-in collectors inspect provider resources using read operations. Scope the audit identity to the documented read permissions. A third-party plugin runs only when allowlisted by exact name, with the scanner's privileges and no sandbox; review it separately.

@@ -48,11 +48,12 @@ class RecordDispatch:
     ``analyze`` accepts and handles itself (envelopes, events, related records).
     """
 
-    def __init__(self, connector: BaseConnector, *extra_kinds: str) -> None:
+    def __init__(self, connector: BaseConnector, *extra_kinds: str, handlers: object | None = None) -> None:
         self.connector = connector
+        owner = connector if handlers is None else handlers
         self.handlers: dict[str, Callable[..., Any]] = {
-            name[3:].replace("_", "-"): getattr(connector, name)
-            for name in dir(type(connector))
+            name[3:].replace("_", "-"): getattr(owner, name)
+            for name in dir(type(owner))
             if name.startswith("_h_")
         }
         self.kinds = self.handlers.keys() | set(extra_kinds)

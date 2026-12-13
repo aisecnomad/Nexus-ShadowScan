@@ -13,6 +13,21 @@ Counts and figures quoted in an entry are those of its date.
 
 ## Unreleased
 
+### Azure app settings and connector maintenance (December 13, #373)
+
+- Azure scans skip App Service settings unless an operator explicitly sets
+  `include_app_settings: true`. This avoids requesting plaintext settings
+  during ordinary discovery. Scans with the default configuration no longer
+  check these settings for credentials. When enabled, an HTTP 401 or 403
+  still marks the scan incomplete. Offline tests check both paths.
+- AWS collection remains in `aws.py`. Record analysis and shared helpers
+  move to `aws_analysis.py` and `aws_helpers.py`. The connector retains
+  its existing entry points. Smaller functions in network log processing,
+  Java and Python source analysis, redaction and release rule validation
+  allow a tighter complexity baseline.
+- The integration keeps the Python tool attribution logic, dependency locks
+  and worker image already reviewed in #372.
+
 ### Collection, evaluation and release review (December 13)
 
 - Offline process inventory recognizes additional explicit launch targets.
