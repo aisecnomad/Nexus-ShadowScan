@@ -196,7 +196,7 @@ _COMMON_AI_NAME_WORD = re.compile(r"(?i)\b(?:agents?|assistant|copilot|bot)\b")
 _GENERIC_AI_NAME = "identity-app.generic-ai-name"
 
 
-def _common_words_only(index: SignatureIndex, names: Iterable[str | None]) -> bool:
+def common_ai_words_only(index: SignatureIndex, names: Iterable[str | None]) -> bool:
     """Whether every name signature these texts match is the generic hint on a common word.
 
     The texts are matched again with those words removed, so a term the
@@ -238,4 +238,4 @@ def only_ai_name_hint(
         return False
     if any(str(scope).lower() not in _OIDC_CORE_SCOPES for scope in scopes if scope):
         return False
-    return "ai-name-hint" not in finding.tags or _common_words_only(index, names)
+    return "ai-name-hint" not in finding.tags or common_ai_words_only(index, names)

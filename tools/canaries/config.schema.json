@@ -24,7 +24,8 @@
         "name": {
           "enum": [
             "cloud.aws",
-            "saas.slack"
+            "saas.slack",
+            "identity.entra"
           ]
         },
         "input": {
@@ -61,6 +62,18 @@
         "team_id": {
           "type": "string",
           "pattern": "^T[A-Z0-9]+$"
+        },
+        "tenant_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "client_id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+        },
+        "client_secret": {
+          "type": "string",
+          "pattern": "^\\$\\{[A-Z][A-Z0-9_]*\\}$"
         }
       },
       "required": [
@@ -113,6 +126,19 @@
           },
           "required": [
             "team_id"
+          ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "tenant_id": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+            }
+          },
+          "required": [
+            "tenant_id"
           ]
         }
       ]
@@ -314,6 +340,79 @@
         "properties": {
           "controls": {
             "maxItems": 0
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "connector": {
+            "properties": {
+              "name": {
+                "const": "identity.entra"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "mode": {
+            "const": "live"
+          },
+          "connector": {
+            "required": [
+              "tenant_id",
+              "client_id",
+              "client_secret"
+            ],
+            "maxProperties": 4
+          },
+          "scope": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "tenant_id": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$"
+              }
+            },
+            "required": [
+              "tenant_id"
+            ]
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "connector": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "tenant_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "client_id"
+                  ]
+                },
+                {
+                  "required": [
+                    "client_secret"
+                  ]
+                }
+              ]
+            }
+          },
+          "scope": {
+            "not": {
+              "required": [
+                "tenant_id"
+              ]
+            }
           }
         }
       }

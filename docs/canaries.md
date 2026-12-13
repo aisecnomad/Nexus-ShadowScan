@@ -1,6 +1,6 @@
 # Read-only tenant acceptance canaries
 
-The canary runner exercises the built-in AWS and Slack collectors with **existing,
+The canary runner exercises the built-in AWS, Entra and Slack collectors with **existing,
 independently reviewed resources** in an explicitly approved scope. It never
 creates infrastructure, changes IAM, installs applications, invokes a model,
 executes repository code, or calls write APIs. Run it from a reviewed checkout:
@@ -44,8 +44,8 @@ The runner does not manufacture live acceptance from these fixtures.
    AI resource and a benign non-AI resource in the approved tenant. Use resource
    configuration, implementation review and an approved inventory/change ticket.
    Record the reviewer, review date, source and a rationale for each label.
-2. Populate a copy of `aws-live.yaml` or `slack-live.yaml` with the exact account or
-   workspace, resource identifiers, expected kind and record selectors. Set
+2. Populate a copy of `aws-live.yaml`, `entra-live.yaml` or `slack-live.yaml` with the exact account,
+   tenant or workspace, resource identifiers, expected kind and record selectors. Set
    `independent_of_scanner: true` only after that review. This is an operator
    attestation; the runner cannot verify the reviewer's independence.
 3. Select explicit AWS services and regions. Prefer a small dedicated audit scope
@@ -104,6 +104,30 @@ return a recognized access-denied response. This initial denial harness accepts
 classified paginator denials; it conservatively rejects unclassified detail-call
 errors. Do not change IAM to create this test. A wrong
 account, invalid credentials, service outage or timeout does not satisfy it.
+
+## Microsoft Entra
+
+Use the synthetic `examples/canaries/entra-live.yaml` as a template only.
+The service principal controls use their directory object IDs in both
+`record.id` and `entra:sp:<object-id>`. An app's client ID and display name
+cannot substitute for the object ID. Use lowercase GUIDs. The canary covers
+the baseline directory inventory in [the identity guide](connectors/identity.md).
+It excludes delegated access, agent packages, registry extensions and role lookups.
+
+Use an approved app-only client for the named tenant with its secret supplied
+through the configured environment reference. Leave `GRAPH_ACCESS_TOKEN` unset.
+This canary has no replay mode. Scope verification requires the organization
+returned by Graph to match the approved tenant. The complete run must read all
+three listings for service principals, OAuth permission grants and applications.
+For the separate restricted run, set `expectation: permission-denied` and
+`controls: []`. Use a different client that can still verify the organization.
+At least one listing must return HTTP 403. Authentication, throttling, malformed
+data and other failures do not count as the expected denial.
+
+The receipt records the three listing outcomes and a digest of the configured
+tenant and client. Keep it private. Confirm distinct principals and actual
+transport in audit logs before accepting the pair. Unit tests simulate Graph
+responses and cannot qualify a tenant.
 
 ## Slack
 

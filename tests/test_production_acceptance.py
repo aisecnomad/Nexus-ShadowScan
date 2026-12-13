@@ -924,6 +924,19 @@ def test_metrics_cannot_hide_misses(evidence):
         gate.verify(write_manifest(root, manifest), now=NOW)
     manifest["policy"]["min_recall"] = 0.85
     assert gate.verify(write_manifest(root, manifest), now=NOW)["status"] == "EVIDENCE_CONSISTENT"
+    manifest["policy"]["min_f1"] = 0.98
+    with pytest.raises(gate.EvidenceError, match="f1_threshold_not_met"):
+        gate.verify(write_manifest(root, manifest), now=NOW)
+    manifest["policy"]["min_f1"] = 12 / 13
+    assert gate.verify(write_manifest(root, manifest), now=NOW)["evaluation"]["f1"] == 12 / 13
+
+
+@pytest.mark.parametrize("value", [True, None, "0.98", 0, -1, 1.01])
+def test_rejects_invalid_f1_threshold(evidence, value):
+    root, manifest, _ = evidence
+    manifest["policy"]["min_f1"] = value
+    with pytest.raises(gate.EvidenceError, match="invalid_metric_threshold"):
+        gate.verify(write_manifest(root, manifest), now=NOW)
 
 
 @pytest.mark.parametrize(
@@ -1100,3 +1113,93 @@ def test_verifier_resolves_a_symlinked_temporary_directory(evidence, tmp_path, m
         pytest.skip("symlinks are unavailable")
     monkeypatch.setattr(tempfile, "tempdir", str(link))
     assert gate.verify(write_manifest(root, manifest), now=NOW)["status"] == "EVIDENCE_CONSISTENT"
+
+
+@pytest.fixture
+def entra_pair(evidence):
+    root, manifest, _ = evidence
+    add_provider(root, manifest)
+    deployment = manifest["deployments"][-1]
+    tenant = "11111111-1111-4111-8111-111111111111"
+    deployment.update(connector="identity.entra", scope={"tenant_id": tenant})
+
+    def to_entra(receipt):
+        complete = receipt["expectation"] == "complete"
+        receipt.update(
+            connector="identity.entra",
+            expected_scope=deployment["scope"],
+            observed_scope_ids=[tenant],
+            entra={
+                "configured_client_sha256": ("a" if complete else "b") * 64,
+                "listings": {
+                    "/v1.0/servicePrincipals": "ok",
+                    "/v1.0/oauth2PermissionGrants": "ok",
+                    "/v1.0/applications": "ok" if complete else "denied",
+                },
+            },
+        )
+        for i, control in enumerate(receipt["controls"]):
+            control["expected"]["resource"] = f"entra:sp:22222222-2222-4222-8222-22222222222{i}"
+            if control["expected"]["present"]:
+                control["expected"]["kind"] = "oauth-grant"
+                control["observed_kinds"] = ["oauth-grant"]
+
+    for key in ("complete", "permission_denied"):
+        change_receipt(root, manifest, key, to_entra)
+    return root, manifest
+
+
+def test_entra_receipts_bind_service_principals_to_the_verified_tenant(entra_pair):
+    root, manifest = entra_pair
+    gate.verify(write_manifest(root, manifest), now=NOW)
+    change_receipt(
+        root, manifest, "complete", lambda r: r["controls"][0]["expected"].update(resource="entra:sp:name")
+    )
+    with pytest.raises(gate.EvidenceError, match="invalid_entra_control_resource"):
+        gate.verify(write_manifest(root, manifest), now=NOW)
+
+
+@pytest.mark.parametrize(
+    "key, edit, error",
+    [
+        ("complete", lambda r: r.pop("entra"), "missing_or_unknown_fields"),
+        (
+            "complete",
+            lambda r: r["observed_scope_ids"].extend(r["observed_scope_ids"]),
+            "canary_scope_mismatch",
+        ),
+        (
+            "complete",
+            lambda r: r["entra"].update(configured_client_sha256="bad"),
+            "invalid_entra_client_digest",
+        ),
+        (
+            "permission_denied",
+            lambda r: r["entra"].update(configured_client_sha256="a" * 64),
+            "separate_restricted_entra_client_required",
+        ),
+        ("complete", lambda r: r["entra"]["listings"].pop("/v1.0/applications"), "invalid_entra_listings"),
+        ("complete", lambda r: r["entra"]["listings"].update(extra="ok"), "invalid_entra_listings"),
+        (
+            "complete",
+            lambda r: r["entra"]["listings"].update({"/v1.0/applications": "denied"}),
+            "invalid_entra_listings",
+        ),
+        (
+            "permission_denied",
+            lambda r: r["entra"]["listings"].update({"/v1.0/applications": "ok"}),
+            "invalid_entra_listings",
+        ),
+        (
+            "permission_denied",
+            lambda r: r["entra"]["listings"].update({"/v1.0/servicePrincipals": "failed"}),
+            "invalid_entra_listings",
+        ),
+        ("permission_denied", lambda r: r.update(diagnostic_count=2), "invalid_entra_listings"),
+    ],
+)
+def test_inconsistent_entra_evidence_is_rejected(entra_pair, key, edit, error):
+    root, manifest = entra_pair
+    change_receipt(root, manifest, key, edit)
+    with pytest.raises(gate.EvidenceError, match=error):
+        gate.verify(write_manifest(root, manifest), now=NOW)

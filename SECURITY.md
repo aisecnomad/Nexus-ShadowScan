@@ -621,6 +621,16 @@ coverage, even when a response includes an empty collection field.
 
 ### Other implemented controls
 
+* The Entra acceptance canary binds an app-only configuration to a verified
+  organization and checks all three directory listings. The receipt digest
+  distinguishes configured clients. Keep receipts private and corroborate
+  client identity, permissions and transport with independent audit records.
+* The offline SymBiote comparison checks tool definitions against an explicit
+  baseline digest. Verify provenance and approve any inventory changes separately.
+* Production PyPI uploads require a release declaration from the configured
+  GitHub account for the exact candidate. Account separation cannot establish
+  the quality or independence of the underlying review. Inspect the retained
+  record as described in the [publishing runbook](https://github.com/aisecnomad/Nexus-ShadowScan/blob/main/docs/operations/publishing.md).
 * Generated inventory resource bindings escape literal glob characters. Manual
   wildcard approvals remain possible and require operator review. Surface,
   provider and account restrictions still apply; ambiguous matches do not approve.

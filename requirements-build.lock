@@ -18,9 +18,10 @@ wheel==0.48.0 \
     --hash=sha256:94800765601e9171bf5d58d066e640662842bcedcbab982b2c90787a2c987322
 # wheel 0.48.0 declares packaging>=24.0; pin it here so --require-hashes can
 # resolve the backend's own dependency without consulting the live index.
-packaging==26.3 \
-    --hash=sha256:d7193f7c8e4e93f444fde0262bf90af30e16fa0ad0ad44cb553c87339b23cd1c \
-    --hash=sha256:94edc256424af38762eb31306eed28beb9f0efc50a8837492c9d6fd6004aed79
+# Aligned to packaging 26.4 with CI and docs on 2026-12-13.
+packaging==26.4 \
+    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2 \
+    --hash=sha256:c4b671c41ddb9bf26e543c37723610d28fb6bf7affc4da17cf048d419d2c062a
 # The PyPA build frontend that release.yml and `make build` run as
 # `python -m build --no-isolation`: it writes the sdist, then builds the wheel
 # from that sdist with the backend above. It is not a [build-system] requirement.

@@ -23,7 +23,7 @@ from shadowscan.models import Kind
 from shadowscan.signatures import get_index
 from shadowscan.utils.files import read_policy_text
 from shadowscan.utils.output import write_private_text
-from tools.canaries.run import _source_provenance
+from tools.canaries.run import ENTRA_ID, _source_provenance, valid_entra_listings
 from tools.evaluation.accept import wilson_lower95
 from tools.evaluation.annotations import validate_annotations
 from tools.evaluation.evaluate import (
@@ -171,7 +171,7 @@ def _policy(policy: Any, now: datetime) -> timedelta:
             "min_recall",
             "min_specificity",
         },
-        {"per_kind"} | _LOWER95_FIELDS,
+        {"per_kind", "min_f1"} | _LOWER95_FIELDS,
     )
     _require(_time(policy["frozen_at"]) <= now, "future_policy")
     _require(
@@ -182,6 +182,9 @@ def _policy(policy: Any, now: datetime) -> timedelta:
     _require(policy["min_cases"] >= 20, "insufficient_minimum_sample")
     for name in ("min_precision", "min_recall", "min_specificity"):
         _require(type(policy[name]) in (float, int) and 0 < policy[name] <= 1, "invalid_metric_threshold")
+    if "min_f1" in policy:
+        value = policy["min_f1"]
+        _require(type(value) in (float, int) and 0 < value <= 1, "invalid_metric_threshold")
     _confidence_policy(policy)
     if "per_kind" in policy:
         kinds = policy["per_kind"]
@@ -378,6 +381,10 @@ def _evaluation(
         _require(
             overall[name] is not None and overall[name] >= policy[f"min_{name}"], "metric_threshold_not_met"
         )
+    # At least one positive case is required, so this denominator cannot be zero.
+    hits = 2 * overall["tp"]
+    f1 = hits / (hits + overall["fp"] + overall["fn"])
+    _require(f1 >= policy.get("min_f1", 0), "f1_threshold_not_met")
     endpoints = _lower95(overall)
     _confidence_bounds(endpoints, policy, "confidence_threshold_not_met")
     by_kind = _kind_metrics(rows, cases, policy)
@@ -387,6 +394,7 @@ def _evaluation(
         "negative_cases": overall["negative_cases"],
         "precision": overall["precision"],
         "recall": overall["recall"],
+        "f1": f1,
         "specificity": overall["specificity"],
         "lower95": endpoints,
         "by_kind": by_kind,
@@ -541,7 +549,8 @@ def _kind_metrics(rows: list[dict[str, Any]], cases: list[Case], policy: dict[st
 
 def _scope(connector: Any, scope: Any) -> None:
     _require(
-        isinstance(connector, str) and connector in {"code.filesystem", "cloud.aws", "saas.slack"},
+        isinstance(connector, str)
+        and connector in {"code.filesystem", "cloud.aws", "saas.slack", "identity.entra"},
         "unsupported_intended_connector",
     )
     if connector == "code.filesystem":
@@ -571,6 +580,12 @@ def _scope(connector: Any, scope: Any) -> None:
             scope["regions"] == sorted(scope["regions"]) and scope["services"] == sorted(scope["services"]),
             "scope_lists_must_be_sorted",
         )
+    elif connector == "identity.entra":
+        _keys(scope, {"tenant_id"})
+        _require(
+            isinstance(scope["tenant_id"], str) and bool(ENTRA_ID.fullmatch(scope["tenant_id"])),
+            "invalid_entra_scope",
+        )
     else:
         _keys(scope, {"team_id"})
         _require(
@@ -590,7 +605,8 @@ def _receipt(
     canary_source_sha: str,
     signature_sha: str,
     reviewed: datetime,
-) -> str:
+) -> str | None:
+    """Validate a single receipt and return its configured Entra client digest, if applicable."""
     _keys(
         ref, {"artifact", "process_exit_code", "real_tenant_transport", "principal_ref", "separate_process"}
     )
@@ -628,7 +644,8 @@ def _receipt(
             "finished_at",
             "collection_started_at",
             "collection_finished_at",
-        },
+        }
+        | ({"entra"} if connector == "identity.entra" else set()),
     )
     _require(
         receipt["schema"] == "shadowscan.tenant-canary-report/v1"
@@ -669,7 +686,9 @@ def _receipt(
         and _review_before(truth["reviewed_at"], start),
         "independent_canary_controls_required",
     )
-    expected_id = scope["account_id"] if connector == "cloud.aws" else scope["team_id"]
+    expected_id = scope[
+        {"cloud.aws": "account_id", "identity.entra": "tenant_id", "saas.slack": "team_id"}[connector]
+    ]
     observed = receipt["observed_scope_ids"]
     _require(
         isinstance(observed, list) and bool(observed) and all(value == expected_id for value in observed),
@@ -691,9 +710,22 @@ def _receipt(
         and receipt["classified_permission_denial"] is (not complete),
         "canary_expectation_mismatch",
     )
+    client_digest: str | None = None
+    if connector == "identity.entra":
+        _require(observed == [expected_id], "canary_scope_mismatch")
+        entra = receipt["entra"]
+        _keys(entra, {"configured_client_sha256", "listings"})
+        _require(_sha(entra["configured_client_sha256"]), "invalid_entra_client_digest")
+        client_digest = entra["configured_client_sha256"]
+        listings = entra["listings"]
+        _require(
+            valid_entra_listings(listings, complete=complete)
+            and sum(outcome == "denied" for outcome in listings.values()) == receipt["diagnostic_count"],
+            "invalid_entra_listings",
+        )
     if not complete:
         _require(receipt["diagnostic_count"] > 0 and receipt["controls"] == [], "canary_denial_missing")
-        return str(ref["principal_ref"])
+        return client_digest
     _require(receipt["diagnostic_count"] == 0 and receipt["objects_examined"] > 0, "canary_incomplete")
     controls = receipt["controls"]
     _require(isinstance(controls, list) and 2 <= len(controls) <= 1000, "canary_controls_missing")
@@ -738,6 +770,12 @@ def _receipt(
                 and len(arn[5]) > len(family[1]),
                 "canary_control_service_mismatch",
             )
+        elif connector == "identity.entra":
+            _require(
+                expected["resource"].startswith("entra:sp:")
+                and bool(ENTRA_ID.fullmatch(expected["resource"].removeprefix("entra:sp:"))),
+                "invalid_entra_control_resource",
+            )
         else:
             _require(
                 bool(re.fullmatch(r"slack:app:A[A-Z0-9]+", expected["resource"])),
@@ -767,7 +805,7 @@ def _receipt(
         else:
             _require("kind" not in expected and control["observed_kinds"] == [], "canary_negative_detected")
     _require(polarities == {False, True}, "canary_controls_missing")
-    return str(ref["principal_ref"])
+    return client_digest
 
 
 def verify(manifest: Path, *, now: datetime | None = None) -> dict[str, Any]:
@@ -808,7 +846,7 @@ def verify(manifest: Path, *, now: datetime | None = None) -> dict[str, Any]:
             _require(scope["population"] == data["evaluation"]["population"], "holdout_population_mismatch")
             continue
         _keys(deployment, {"connector", "scope", "complete", "permission_denied"})
-        principals = [
+        client_digests = [
             _receipt(
                 deployment[name],
                 manifest.parent,
@@ -823,7 +861,12 @@ def verify(manifest: Path, *, now: datetime | None = None) -> dict[str, Any]:
             )
             for name, expectation in (("complete", "complete"), ("permission_denied", "permission-denied"))
         ]
-        _require(principals[0] != principals[1], "separate_restricted_principal_required")
+        _require(
+            deployment["complete"]["principal_ref"] != deployment["permission_denied"]["principal_ref"],
+            "separate_restricted_principal_required",
+        )
+        if connector == "identity.entra":
+            _require(client_digests[0] != client_digests[1], "separate_restricted_entra_client_required")
         canary_count += 2
     return {
         "schema": REPORT_SCHEMA,

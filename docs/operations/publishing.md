@@ -29,12 +29,13 @@ or replace independent human review.
 | `build` | Runs on `main` only. The commit must equal `expected_commit` and have successful push CI and CodeQL runs. Checks the live merge ruleset against the administrator readback passed at dispatch (see below). From a clean `git archive`, `python -m build --no-isolation` writes the sdist and then builds the wheel from that sdist with the hash-locked backend. `tools/release/distributions.py` requires one universal `py3-none-any` wheel and one sdist of the same version, with identical core metadata and package files, and an sdist of plain files under one root without the test suite. The job then installs the wheel outside the checkout, smoke-scans, and records the SBOM and `SHA256SUMS`. | read |
 | `attest` | GitHub provenance attestations for the candidate files and SBOM attestations for the wheel and sdist. No checkout. | `id-token`, `attestations` |
 | `publication-input` | Reassembles the attested bytes and checks for exactly one wheel and one sdist of the same version. | none |
-| `publication-gate` | Runs only when `publish` is `testpypi` or `pypi`. Requires one wheel and one sdist whose digests match, a public release version (no `.dev`, `.post` or local part), and, for `pypi`, the tag `v<version>` on the reviewed commit. | `contents: read` |
+| `publication-gate` | Runs only when `publish` is `testpypi` or `pypi`. Requires one wheel and one sdist whose digests match and a public release version (no `.dev`, `.post` or local part). For `pypi` it checks the tag `v<version>` on the reviewed commit and rechecks the review declaration against the checksummed receipt. | `contents: read` |
 | `publish` | Waits for approval in the protected environment named by `publish`. Checks out nothing, verifies the digests, and uploads only that wheel and sdist with [`pypa/gh-action-pypi-publish`](https://github.com/pypa/gh-action-pypi-publish), which checks their metadata and adds PEP 740 attestations. | `id-token` only |
 | `release-assets` | Optional, after successful `pypi` publication and another protected `pypi` approval. Verifies the original bundles against the exact source SHA and release workflow, checks the existing tag/release, and attaches the candidate and bundles without replacing mismatched assets. Never creates a release or tag. | `contents: write` only |
 
 With the default `publish: none`, the workflow builds and attests a review
-bundle and uploads nothing. `tests/test_repository_policy.py` fails CI if any
+bundle and uploads nothing. `tests/test_repository_policy.py` and
+`tests/test_release_review.py` fail CI if any
 of these gates is removed, or if any other workflow, job or command uploads a
 package. `attach_github_release` defaults to `false`. It is effective only
 with `publish: pypi`; evidence-only and TestPyPI runs cannot attach assets.
@@ -75,6 +76,57 @@ with `publish: pypi`; evidence-only and TestPyPI runs cannot attach assets.
    blocks updates and deletion, with no bypass actors. The maintainer creates
    the initial tag after review. The publication gate reads the tag before the
    approval wait, and the ruleset keeps that answer true until the upload.
+5. **Designate an independent reviewer.** An administrator sets the repository
+   Actions variable `RELEASE_REVIEWER_ID` to the decimal GitHub account ID of
+   the approved reviewer. Confirm the account with the reviewer and look up
+   its ID with `gh api users/LOGIN --jq .id`. Review changes to this variable
+   as changes to the release authority. Production uploads are blocked until
+   it is set. Evidence-only runs and TestPyPI rehearsals do not use it.
+
+## Production review declaration
+
+The reviewer checks the exact merged `main` commit. Record the files and
+changes reviewed, security decisions, tests and outcomes, package and
+deployment checks, limitations and any conflicts of interest. Retain those
+details in a restricted review record. Compute SHA-256 over the final record
+bytes. Do not post private details, credentials or tenant data on GitHub.
+
+After approving, the reviewer posts one **commit comment** on that exact
+commit. Use the following JSON as the entire body, without Markdown fences.
+Replace the two placeholders with lowercase hexadecimal values and keep
+the scope labels in the order shown.
+
+```json
+{
+  "schema": "shadowscan.release-review/v1",
+  "commit": "<40-character main SHA>",
+  "decision": "approve-pypi",
+  "independence": "non-author-reviewer",
+  "scope": ["source", "security", "tests", "packaging", "deployment"],
+  "record_sha256": "<64-character digest of the restricted review record>"
+}
+```
+
+Use the number after `#commitcomment-` in the comment link. The read-only
+build job fetches the [comment](https://docs.github.com/en/rest/commits/comments#get-a-commit-comment)
+and [commit](https://docs.github.com/en/rest/commits/commits#get-a-commit) directly
+from GitHub. A PR review on a different SHA cannot substitute. The reviewer
+must be the configured User account and distinct from the GitHub-attributed
+author, committer, dispatcher and rerun initiator. Missing attribution or
+different comment creation and update timestamps stop publication. Use a
+fresh comment after re-review. Delete a withdrawn declaration and cancel
+any pending publication.
+
+For production the build includes `release-review.json` in the checksums and
+provenance. It contains the candidate SHA, comment link, reviewer ID, fixed
+scope labels and SHA-256 digests of the comment body and restricted record.
+The gate reads the comment again before the environment approval wait.
+At approval time, the maintainer must confirm the comment is still current,
+match the restricted record to its digest and inspect its contents. These
+automated checks establish account attribution and a recorded declaration.
+They cannot verify who operated the account, rule out undisclosed
+co-authorship, inspect the restricted record or establish tenant acceptance.
+The workflow never posts a comment or grants approval.
 
 ## Per release
 
@@ -143,9 +195,10 @@ with `publish: pypi`; evidence-only and TestPyPI runs cannot attach assets.
    artifact attestations, and approval in the protected publishing environment.
 
 5. **Publish.** Dispatch the workflow again with the same inputs, a fresh
-   `ruleset_readback`, and `publish: pypi`, then approve the `pypi`
-   deployment. The gate rejects the
-   run unless `v<version>` points at `expected_commit`.
+   `ruleset_readback`, `-f review_comment_id=<numeric-commit-comment-id>` from the
+   [production review declaration](#production-review-declaration) and
+   `-f publish=pypi`. Verify the review record before approving the `pypi`
+   deployment. The gate requires `v<version>` to point at `expected_commit`.
 
    To attach evidence automatically, first create a **draft GitHub release**
    for that existing tag, with the version's release notes. Set

@@ -163,7 +163,16 @@ class ProjectFindings:
                 isolated(self.walker, rel, "MCP analysis", by_content=lambda: True),
                 self.index.scan_budget(seconds=self.scan_timeout),
             ):
-                yield self._mcp_finding(label, root, rel, servers)
+                finding = self._mcp_finding(label, root, rel, servers)
+                scan.mcp_plugins.bind(rel, finding.metadata)
+                yield finding
+        for manifests in scan.mcp_plugins.references.values():
+            for manifest in manifests.values():
+                self.ctx.error(
+                    f"code.filesystem: {manifest}: plugin MCP reference requires a fully parsed "
+                    "plugin-root .mcp.json with one or more servers in the same scan",
+                    reason="unparsed-input",
+                )
         yield from self._emit_manifests(scan, project_findings)
         yield from project_findings.values()
         for rel, hits in scan.workflow_files.items():

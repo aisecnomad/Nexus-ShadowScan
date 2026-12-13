@@ -521,6 +521,7 @@ Offline input: JSON / JSONL / YAML / CSV export.
 | --- | --- |
 | `token` | xoxb/xoxp token (env SLACK\_TOKEN); admin.apps.\* need an org admin user token |
 | `team_id` | expected workspace id for live collection (env SLACK\_TEAM\_ID), sent with users.list, admin.apps.\* and team.integrationLogs as an org-level token requires; required for offline exports without a team record |
+| `ai_focused` | omit apps with routine scopes and no specific AI signal (default false) |
 | `input` | offline: JSON export of users / apps / integration logs |
 | `max_input_bytes` | offline: maximum expanded bytes read across all input files (default 256 MiB, hard ceiling 512 MiB) |
 | `max_input_file_bytes` | offline: maximum expanded bytes read from one input file (default 32 MiB, hard ceiling 64 MiB) |

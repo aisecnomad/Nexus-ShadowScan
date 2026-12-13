@@ -3,9 +3,9 @@
 [Nexus SymBiote](https://github.com/aisecnomad/Nexus-Symbiote) describes one
 agent as a bill of materials: the MCP servers, models, instructions, retrieval
 sources, A2A cards and other components the agent is assembled from. ShadowScan
-reads one such format, the AgentBOM 0.1 document; current SymBiote builds write
-a different one (see [Compatibility](#compatibility)). ShadowScan and SymBiote
-split one governance loop:
+uses AgentBOM 0.1 for approved inventory. For native SymBiote 1.2.0 files,
+use the [offline tool comparison](#compare-native-mcp-fingerprints) or export a
+reviewed project to a [scoped inventory](#the-other-direction).
 
 | Question | Tool |
 |---|---|
@@ -14,15 +14,17 @@ split one governance loop:
 
 ## Compatibility
 
-This page was checked against Nexus SymBiote commit
-[`18e4b441`](https://github.com/aisecnomad/Nexus-Symbiote/tree/18e4b441bc78268db990d904f85e2ba8af9d9a52),
-package `nexus-symbiote` version 0.1.0. Its console command is
-`nexus-symbiote`. At that commit it provides `scan`, `import-shadowscan`,
-`verify-artifact`, `verify-discovery`, `validate`, `risk`, `diff`, `summary`,
-`blast-radius`, `init`, `baseline`, `vex`, `advisories`, `verify-live`,
-`discover-mcp` and the `runtime` group (`keygen`, `sign`, `verify`). It has no
-`export` command. The companion is alpha and its interfaces may change, so
-check the command list of the commit you install.
+The [two-product workflow](https://github.com/aisecnomad/Nexus-ShadowScan/blob/main/.github/workflows/symbiote-interop.yml)
+pins Nexus SymBiote 0.3.0 at
+[`76c28beb`](https://github.com/aisecnomad/Nexus-Symbiote/tree/76c28bebd417f8ea55000740bf7dd1e762b40a1a).
+The two CLIs run in separate environments with their own hash-locked dependencies.
+The test uses a synthetic local project and a tool list. It checks project-only
+approval, direct discovery import and verification, and the native MCP comparison
+for unchanged and changed definitions. It runs on Thursdays and on manual dispatch.
+To run it from a development checkout with that companion installed separately,
+set `SHADOWSCAN_SYMBIOTE_BIN` to the absolute path of its trusted
+`nexus-symbiote` executable and run `python -m pytest -q tests/test_symbiote_interop.py`.
+Without this environment variable only the cross-product test skips.
 
 ShadowScan accepts AgentBOM documents with `specVersion: "0.1"` and no other
 version. That is the format of the test fixture
@@ -32,12 +34,11 @@ per-claim assurance and tool-descriptor digests.
 
 The checked commit does not write that format. Its `scan` and
 `import-shadowscan` commands write a native AIBOM document
-(`metadata.spec_version: "1.0.0"` with `components` and `dependencies` lists)
+(`metadata.spec_version: "1.2.0"` with `components` and `dependencies` lists)
 or a CycloneDX, SPDX or SARIF export. None of these has the top-level
 `specVersion`, `snapshot` and `subject` fields of an AgentBOM 0.1 document.
 `--inventory` refuses such a file with an inventory validation error (exit 1);
-it never reads it as an empty inventory. A newer producer format is not
-accepted until the loader in `shadowscan/agentbom.py` supports it.
+it never reads it as an empty inventory. Keep discovery reports, native files and sanctioned inventory in separate directories.
 
 ## AgentBOM documents as inventory
 
@@ -131,13 +132,55 @@ What this does not do:
 - A malformed pin (a digest that is not `sha256:` and 64 lowercase hexadecimal
   digits, a missing algorithm or tool name, a server that is not among the
   document's `toolServers`) fails inventory validation (exit 1).
-- The pins come from the AgentBOM 0.1 document only. The native AIBOM that
-  current `nexus-symbiote` builds write carries the same fingerprint, but
-  `--inventory` refuses that format, so its fingerprints are not read. No
-  current build writes AgentBOM 0.1 with `rfc8785-jcs-v2` pins; until one does,
-  such a document is written by hand or by your own tooling.
+- The in-scan comparison uses only AgentBOM 0.1 pins. For a native SymBiote
+  baseline, run the separate check below.
 - The comparison covers the offline MCP tool-list export. MCP registrations
   found in source code carry no fingerprint and are not compared.
+
+## Compare native MCP fingerprints
+
+Use a reviewed, independently authenticated native inventory from
+`nexus-symbiote scan`. Obtain its exact file SHA-256 (64 lowercase hex digits)
+from the trusted review record. Keep that value outside the scanned project.
+Generate a fresh, unfiltered tool-list report for the same scope. From a
+ShadowScan source checkout with dependencies installed, run
+
+```bash
+shadowscan run endpoint.mcp --set input=tools.json --format json -o observed.json
+python -m tools.interop reviewed.json observed.json --baseline-sha256 "$REVIEWED_SHA256"
+```
+
+`tools.interop` is repository tooling. It reads the two files locally and
+prints one `shadowscan.symbiote-tool-comparison/v1` JSON object. It never loads
+the native file as approvals or changes a finding. Check the exit code before
+interpreting counts.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Every named definition in both files has the same `rfc8785-jcs-v2` digest. |
+| 2 | A complete comparison found changed or additional definitions. |
+| 3 | A pinned tool was unobserved, inputs were unreadable or the comparison was unsupported or incomplete. |
+
+On a comparison, `changed_findings` and `added_findings` contain zero-based
+positions in the report's `findings` array. `unobserved_components` points into
+the pinned file's `components`. A missing observation takes precedence over exit
+2 and does not prove removal. The file hashes bind the positions to exact bytes.
+
+The supported profile requires a native 1.2.0 repository scan with complete MCP
+collection, no reported scan failures, and a nonempty set of statically declared
+tools on every MCP server. It checks both directions of the tool references and
+the corresponding `provides-tool` edges. Server and tool names are literal,
+case-sensitive ASCII letters, digits, dots, underscores or hyphens (1–128
+characters). Names must be unique per scope. URLs and redacted identifiers cannot
+bind tools. Only the original `definition_hash` is compared. The check accepts
+one complete `endpoint.mcp` report with no warnings or omissions and at most
+500 tools. Input limits are 8 MiB for the baseline, 10,000 components and
+64 MiB for the report. Unsupported profiles and missing fingerprints exit 3.
+
+The check covers descriptor equality for these two inputs only. Independently
+verify the producer, coverage, freshness and association between each exported
+server name and its actual endpoint. A matching digest cannot establish those
+facts, grant access or establish runtime behaviour.
 
 ## Autonomy vocabulary
 
@@ -166,43 +209,36 @@ integration.
 ## The other direction
 
 ShadowScan reports reach SymBiote through `nexus-symbiote import-shadowscan`.
-At the checked commit it reads a ShadowScan native JSON report or a CycloneDX
-1.6 or 1.7 report and writes a native AIBOM of declared, unverified claims
-(`--format json`, the default, or `cyclonedx` or `spdx`; it refuses `sarif`) to
-an output path that must not already exist:
+For a ShadowScan native JSON report, the two CLI commands are
 
 ```bash
-shadowscan code /path/to/repository --format json -o shadowscan.json
-nexus-symbiote import-shadowscan shadowscan.json -o agentbom.json --report-only
-nexus-symbiote verify-discovery agentbom.json shadowscan.json
+nexus-symbiote import-shadowscan shadowscan.json -o imported.json --report-only
+nexus-symbiote verify-discovery imported.json shadowscan.json --projection
 ```
 
-Without `--report-only`, `import-shadowscan` exits nonzero after it writes the
-file, because imported claims do not establish complete verified coverage.
-Without further options, `verify-discovery` compares the report bytes with the
-digest the AIBOM records and authenticates neither file. With `--bundle`,
-`--signer-identity` and `--issuer` it also verifies the report producer's
-Sigstore signature, and `--projection` rebuilds and compares the direct import. The companion's
-[ShadowScan integration guide](https://github.com/aisecnomad/Nexus-Symbiote/blob/18e4b441bc78268db990d904f85e2ba8af9d9a52/docs/shadowscan-integration.md)
-describes the mapping.
+Use a new output path. A direct import stays partial even when the source
+report completed. The second command compares the report bytes and rebuilds
+the direct import. To verify the producer, supply the report bundle, expected
+signer and issuer using the companion's
+[discovery verification guide](https://github.com/aisecnomad/Nexus-Symbiote/blob/76c28bebd417f8ea55000740bf7dd1e762b40a1a/docs/shadowscan-integration.md).
+The isolated test explicitly allows unsigned synthetic discovery and checks
+that assurance remains unverified. CI normally requires verified discovery.
 
-At the checked commit SymBiote has no command that writes Agent Capability
-Cards, `agents.yaml` lists or AgentBOM 0.1 documents for ShadowScan, and its
-native AIBOM is not a ShadowScan inventory.
+To send a reviewed repository agent in the other direction, export a simple
+list from the approved baseline. Choose the exact resource that the ShadowScan
+project finding uses, such as `github:acme/support-triager` for a GitHub scan.
 
-A later commit,
-[`c64451d`](https://github.com/aisecnomad/Nexus-Symbiote/tree/c64451dc7d52b5120e4dd2977faab733ac114bb6),
-adds `nexus-symbiote export-inventory --format shadowscan-simple`, which writes
-the repository agent of a reviewed native inventory as a ShadowScan simple list.
-Its two example outputs (`tests/fixtures/shadowscan-inventory/simple-list.json`
-and `simple-list-unnamed.json` at that commit) load with this scanner's
-`Inventory.load` as one entry each, bound to the `code` surface and the
-`project` observation type. The command itself was not run for this page, and
-the rest of this page still describes commit `18e4b441`. The export carries no
-tool pins and no autonomy level; the companion's
-[export guide](https://github.com/aisecnomad/Nexus-Symbiote/blob/c64451dc7d52b5120e4dd2977faab733ac114bb6/docs/shadowscan-inventory-export.md)
-says what it binds. Otherwise keep the sanctioned inventory as Capability Cards,
-an `agents.yaml` list or CSV ([inventory](../inventory.md)).
+```bash
+nexus-symbiote export-inventory reviewed.json --format shadowscan-simple \
+  --resource-prefix github:acme/support-triager -o approved.json
+shadowscan inventory check approved.json
+```
+
+The export binds a single `code` surface, `project` observation. MCP
+configurations and nested projects remain separate. It carries no tool pins
+or autonomy level. Review and authenticate the exported file before giving it
+to `--inventory`, and keep it out of the scanned checkout. See the
+[export contract](https://github.com/aisecnomad/Nexus-Symbiote/blob/76c28bebd417f8ea55000740bf7dd1e762b40a1a/docs/shadowscan-inventory-export.md).
 
 ## Drift classes side by side
 
@@ -228,12 +264,9 @@ and registry reconciliation) has no counterpart in the companion's table. The
 mapping is for reading the two reports together; neither tool reads the other's
 comparison.
 
-## Not implemented
+## Remaining limits
 
-- Reading tool fingerprints from the companion's native AIBOM, so a
-  `nexus-symbiote scan` baseline could pin tools without an AgentBOM 0.1
-  document.
-- Fingerprinting MCP tool registrations found in source code.
-
-Both are tracked in
+The native comparison is a separate check. A native AIBOM alone cannot act
+as a sanctioned inventory for an ordinary scan. MCP tool registrations in
+source code still have no definition fingerprint. See
 [#334](https://github.com/aisecnomad/Nexus-ShadowScan/issues/334).

@@ -332,6 +332,11 @@ A2A agent cards, M365 declarative agents, LangGraph/CrewAI manifests, exported
 low-code flows, IaC (Terraform, CloudFormation, ARM/Bicep, wrangler) and
 container files, `.env`/CI secret references, provider credentials (redacted).
 
+Dify exports carry provider evidence from explicit model selections in the
+active app mode, including constant agent selectors. Each provider appears
+once per export file. This attributes the declared model family without
+establishing a request or the identity of the serving endpoint.
+
 JavaScript/TypeScript SDK attribution excludes bindings shadowed by object or
 array destructuring, including aliases, nesting, defaults and rest patterns.
 Property keys and initializer references do not themselves shadow an import.
@@ -463,6 +468,11 @@ and describes the server under `metadata.mcp_server` (constructions, languages,
 transports); a server's vendor-neutral idioms imply no capability beyond the
 execution sinks its code shows, with or without recognized tool names (see
 [Code connectors](connectors/code.md)).
+
+Code scans resolve a Codex or Claude Code plugin's `./.mcp.json` reference
+only against a fully parsed MCP configuration in that plugin root in the
+same scan. The single finding lists the declaring clients under
+`metadata.plugin_clients`. An unresolved reference makes the scan incomplete.
 
 Gemini CLI's `httpUrl` (Streamable HTTP) is read as an MCP endpoint, like
 `url`, `serverUrl` and `endpoint`; an entry with more than one of them is
@@ -694,6 +704,8 @@ coverage incomplete. Their permission evidence remains available for investigati
 and cannot establish an approved registry binding. A service principal exported
 with conflicting records is reported the same way, keeping AI evidence from up to
 16 of its snapshots (64 evidence items) without choosing one snapshot's identity.
+A valid `agentIdentityBlueprintId` on a base service principal is a provisional
+`agent-blueprint-hint`. It cannot establish an Agent ID or a registry binding.
 
 Client credentials: `tenant_id`, `client_id` and `client_secret` (env
 `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`, `AZURE_CLIENT_SECRET`).
@@ -992,7 +1004,12 @@ beside an empty `items` array. Bare recipe arrays remain supported.
 ### `saas.slack`
 `users.list` (bots), `admin.apps.approved.list` / `restricted` / `requests`
 (scopes, pending requests), `team.integrationLogs` (who installed what). The
-app id is matched as the app's client id.
+app id is matched as the app's client id. The default inventory includes routine
+permission observations. Set `ai_focused: true` to omit those without a specific
+AI signal while retaining privileged findings, pending requests and reported
+restrictions. Compare exports under the same setting. See the
+[Slack scope details](connectors/saas.md#saasslack).
+
 `team.info` must return an authenticated workspace identity. If `team_id` is
 configured, it must match exactly before inventory calls begin, and it is sent
 with `users.list`, the `admin.apps.*` lists and `team.integrationLogs`: an
@@ -1039,8 +1056,9 @@ catalog; installed apps are always inspected.
 Org installations with permissions and repository selection (AI reviewers,
 coding agents), Copilot billing/seat settings, fine-grained PATs approved for
 the org. An installation is reported when its slug or its words match an AI
-signature or an AI-like name; `include_unrecognized_apps: true` also reports
-other write-capable apps, tagged `unrecognized-app` at possible confidence.
+signature or an AI-like name. A standalone `ai` word in a slug is a provisional
+hint. `include_unrecognized_apps: true` also reports other write-capable apps,
+tagged `unrecognized-app` at possible confidence.
 `token` (env `GITHUB_TOKEN`) must be an organization-admin token. Name a variable
 of its own for it (for example `token: ${GITHUB_APPS_TOKEN}`) rather than relying
 on `GITHUB_TOKEN`, which `code.github` reads by default for a token that clones
@@ -1442,6 +1460,13 @@ live DNS lookup, packet capture or external fingerprint query.
 ## Runtime
 
 ### `runtime.processes`
+Saved process inventories also recognize explicit serving commands and
+selected Python inference scripts with an exact known model argument.
+The latter produce a lower-weight observation without exposing the argument
+or attributing a provider. A generic API name alone is insufficient.
+Commands specific to the Gemini exchange are distinguished from Google's CLI.
+These additional checks apply to exports only.
+
 Reports AI tools seen running, per host, user and tool: coding-agent CLIs
 (also as npm packages or Python modules), AI desktop apps matched by
 executable and install path, MCP servers launched through `npx`, `uvx`,

@@ -1,9 +1,9 @@
 {
   "schema": 1,
   "metadata": {
-    "name": "Benchmark follow-up regressions, October 2026",
+    "name": "Benchmark follow-up regressions, October and December 2026",
     "type": "synthetic",
-    "provenance": "Small files written from scratch for this regression suite (AI-assisted) that reproduce the shapes behind the misses and false positives observed on 87 public repositories with ShadowScan 0.1.2. Author-written reproductions of public-repository shapes, not copies: no copied third party code, live repositories, independent labels or field accuracy claims."
+    "provenance": "Small files written from scratch for this regression suite (AI-assisted). The first 24 cases follow the October 2026 benchmark of ShadowScan 0.1.2 on 87 public repositories. Four provider cases follow the December 2026 replay. These authored examples include no copied third party code, live repositories, independent labels or field accuracy claims."
   },
   "cases": [
     {
@@ -644,6 +644,135 @@
       "present": false,
       "assertions": {
         "exact_findings": []
+      }
+    },
+    {
+      "id": "bedrock-model-vendors",
+      "family": "recall",
+      "description": "A deployment module configures Mistral and DeepSeek R1 on Bedrock. Retain both model vendors and the hosting platform.",
+      "files": {
+        "jobs/models.py": "PRIMARY = \"us.deepseek.r1-v1:0\"\nFALLBACK = \"mistral.mistral-large-2407-v1:0\"\n"
+      },
+      "target": {
+        "kind": "framework-usage",
+        "signature": "provider.deepseek"
+      },
+      "present": true,
+      "assertions": {
+        "expected_findings": [
+          {
+            "kind": "framework-usage",
+            "provider_signature": "provider.deepseek"
+          },
+          {
+            "kind": "framework-usage",
+            "provider_signature": "provider.mistral"
+          },
+          {
+            "kind": "framework-usage",
+            "provider_signature": "provider.aws-bedrock"
+          }
+        ],
+        "exact_findings": [
+          {
+            "kind": "framework-usage",
+            "product_signatures": [],
+            "provider_signatures": [
+              "provider.deepseek",
+              "provider.mistral",
+              "provider.aws-bedrock"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "qualified-model-routes",
+      "family": "recall",
+      "description": "Explicit provider-qualified model names identify both Cohere and Mistral.",
+      "files": {
+        "dispatch.py": "ROUTES = {\"summaries\": \"cohere:command-r-plus\", \"search\": \"mistral:mistral-medium\"}\n"
+      },
+      "target": {
+        "kind": "framework-usage",
+        "signature": "provider.cohere"
+      },
+      "present": true,
+      "assertions": {
+        "expected_findings": [
+          {
+            "kind": "framework-usage",
+            "provider_signature": "provider.cohere"
+          },
+          {
+            "kind": "framework-usage",
+            "provider_signature": "provider.mistral"
+          }
+        ],
+        "exact_findings": [
+          {
+            "kind": "framework-usage",
+            "product_signatures": [],
+            "provider_signatures": [
+              "provider.cohere",
+              "provider.mistral"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "dify-llm-model-selection",
+      "family": "recall",
+      "description": "Only the enabled Dify LLM node selects a model. Ignore a disabled alternative and a model name in the prompt.",
+      "files": {
+        "export.yml": "kind: app\napp:\n  mode: workflow\nworkflow:\n  graph:\n    nodes:\n      - id: summarize\n        data:\n          type: llm\n          model:\n            name: deepseek-chat\n            provider: deepseek\n          prompt_template:\n            - role: user\n              text: Compare releases of mistral-large-latest.\n      - id: retired\n        data:\n          type: llm\n          disabled: true\n          model:\n            name: command-r-plus\n            provider: cohere\n    edges: []\n"
+      },
+      "target": {
+        "kind": "workflow",
+        "signature": "provider.deepseek"
+      },
+      "present": true,
+      "assertions": {
+        "expected_findings": [
+          {
+            "kind": "workflow",
+            "provider_signature": "provider.deepseek"
+          }
+        ],
+        "exact_findings": [
+          {
+            "kind": "workflow",
+            "product_signatures": [
+              "platform.dify"
+            ],
+            "provider_signatures": [
+              "provider.deepseek"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "qualified-model-lookalikes",
+      "family": "precision",
+      "description": "Command names, filenames and unrelated dotted identifiers containing a vendor name must not establish a provider.",
+      "files": {
+        "labels.py": "LABELS = (\"cohere:command-line\", \"mistral:mistral-small.md\", \"local.deepseek.r1-v1:0\", \"local.mistral.mistral-large-2407-v1:0\")\n"
+      },
+      "target": {
+        "kind": "framework-usage",
+        "signature": "provider.cohere"
+      },
+      "present": false,
+      "assertions": {
+        "exact_findings": [],
+        "forbidden_signatures": [
+          "provider.cohere",
+          "provider.mistral",
+          "provider.deepseek",
+          "provider.aws-bedrock"
+        ]
       }
     }
   ]

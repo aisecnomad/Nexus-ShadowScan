@@ -373,7 +373,20 @@ class GitHubAppsConnector(BaseConnector):
         # Permissions describe what an app may do, not whether it is an AI
         # agent. Dependency, deploy and CI bots hold the same scopes, so an
         # app needs a recognised AI signature or an AI-like name to be one.
-        recognised = bool(f.frameworks) or "ai-name-hint" in f.tags
+        recognised = app_product_or_hint(f) or "ai-name-hint" in f.tags
+        # "AI" as a complete slug word is a weak hint. A substring of
+        # "mail" or "maintainer" gives no information about the app.
+        if not recognised and "ai" in _SLUG_SEPARATORS.split(slug.casefold()):
+            f.add_tag("ai-name-hint")
+            f.add_evidence(
+                Evidence(
+                    signal="github:ai-slug",
+                    description="App slug includes the standalone word AI",
+                    attributes={"ambiguous_name": True},
+                    weight=0.2,
+                )
+            )
+            recognised = True
         if not recognised and not (self.include_unrecognized and write_perms):
             return None
         f.add_evidence(

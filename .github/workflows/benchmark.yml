@@ -63,6 +63,7 @@ jobs:
         run: |
           printf '{"tools": {"shadowscan": {"bin": "%s"}}}\n' "$(command -v shadowscan)" > "$RUNNER_TEMP/tools.json"
       - name: Run ShadowScan on the corpus
+        id: scan
         working-directory: benchmark-suite
         env:
           REPOS: ${{ inputs.repos }}
@@ -103,6 +104,14 @@ jobs:
             --corpus benchmarks/shadow-ai-discovery/corpus.json --baseline "${baseline}metrics.json" \
             --baseline-runs "${baseline}runs.json" --current "$RUNNER_TEMP/run/metrics.json" \
             --tools shadowscan --out "$RUNNER_TEMP/run/compare.json" "${extra[@]}"
+      - name: Check absolute collection coverage against the December run
+        if: "!cancelled() && steps.scan.outcome == 'success'"
+        env:
+          REPOS: ${{ inputs.repos }}
+        run: |
+          set -eo pipefail
+          python -m tools.benchmark_completion "$RUNNER_TEMP/run/runs.json" --repos "$REPOS" \
+            | tee "$RUNNER_TEMP/run/completion.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -112,4 +121,5 @@ jobs:
             ${{ runner.temp }}/run/metrics.json
             ${{ runner.temp }}/run/REPORT.md
             ${{ runner.temp }}/run/compare.json
+            ${{ runner.temp }}/run/completion.json
           if-no-files-found: ignore

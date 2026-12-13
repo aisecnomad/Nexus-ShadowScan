@@ -512,6 +512,127 @@ def _package_rule(name: str) -> _Match | None:
     return None
 
 
+# Additional evidence accepted only from offline process inventories. Reuse
+# package rules for console scripts, but require a running subcommand: neither
+# `crewai create` nor `vllm --version` establishes a running agent or server.
+_SERVING_COMMANDS = {
+    "crewai": {"run"},
+    "langgraph": {"dev", "up"},
+    "open-webui": {"serve"},
+    "vllm": {"serve"},
+}
+_COPILOT_CLI = ProcessRule("github-copilot", "GitHub Copilot CLI", "coding-agent.github-copilot", "agent")
+_COPILOT_SCRIPT = re.compile(
+    r"(?:^|/)node_modules/@github/copilot/(?:bin/|dist/)?(?:index|cli|copilot)\.[cm]?js$"
+)
+_MODEL_ARGUMENT = ProcessRule(
+    "python-model-argument", "Python script with a recognized model argument", None, "model-argument"
+)
+_INFERENCE_SCRIPTS = frozenset(
+    {"chat.py", "complete.py", "generate_text.py", "infer.py", "inference.py", "summarise.py", "summarize.py"}
+)
+# Exact IDs only. A prefix, endpoint, path, deployment alias or custom model
+# name can mean almost anything. Even an exact ID does not establish a provider.
+_MODEL_IDS = frozenset(
+    {
+        "claude-3-5-sonnet-20241022", "claude-sonnet-4-20250514",
+        "gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.5-flash", "gemini-2.5-pro",
+        "gpt-4o", "gpt-4o-mini", "gpt-4.1", "gpt-4.1-mini", "gpt-4.1-nano",
+        "gpt-5", "gpt-5-mini", "gpt-5-nano", "o3-mini", "o4-mini",
+    }
+)  # fmt: skip
+
+
+def _leading_option(args: list[str], option: str) -> tuple[str | None, bool]:
+    """Return a leading option value and whether it could still be missing after a cut."""
+    if not args:
+        return None, True
+    if args[0] == option:
+        return (args[1], False) if len(args) > 1 else (None, True)
+    if args[0].startswith(option + "="):
+        return args[0].partition("=")[2], False
+    return None, False
+
+
+def _inventory_python(args: list[str]) -> tuple[_Match | None, bool]:
+    target, exhausted = _python_target(args)
+    if target is None:
+        return None, exhausted
+    name, rest, kind = target
+    if kind == "module":
+        if name == "jan_server":
+            return (ProcessRule("jan-server", "Jan server module", None, "app"), None), False
+        return None, False
+    path = name.replace("\\", "/")
+    script = path.rsplit("/", 1)[-1]
+    if script in _SERVING_COMMANDS and path.endswith(("/bin/" + script, "/Scripts/" + script)):
+        return _inventory_console(script, rest)
+    if script not in _INFERENCE_SCRIPTS:
+        return None, False
+    model, exhausted = _leading_option(rest, "--model")
+    if model in _MODEL_IDS and not any(arg.partition("=")[0] == "--model" for arg in rest[1:]):
+        return (_MODEL_ARGUMENT, None), False
+    return None, exhausted
+
+
+def _inventory_console(base: str, args: list[str]) -> tuple[_Match | None, bool]:
+    if base == "text-generation-launcher":
+        model, exhausted = _leading_option(args, "--model-id")
+        if model and model.strip() and not model.startswith("-"):
+            rule = ProcessRule("text-generation-inference", "Text Generation Inference", None, "model-server")
+            return (rule, None), False
+        return None, exhausted
+    if not args:
+        return None, True
+    return (_package_rule(base) if args[0] in _SERVING_COMMANDS[base] else None), False
+
+
+def _inventory_node(base: str, args: list[str]) -> tuple[_Match | None, bool]:
+    target, exhausted = _target(base, args)
+    if target is None:
+        return None, exhausted
+    name, _, kind = target
+    if kind == "script" and _COPILOT_SCRIPT.search(name.replace("\\", "/")):
+        return (_COPILOT_CLI, None), False
+    if kind == "command" and name == "@github/copilot":
+        return (_COPILOT_CLI, None), False
+    return None, False
+
+
+def _exchange_command(argv: list[str]) -> bool:
+    # Keep ambiguous invocations, prompts and explicitly scoped Google packages.
+    if len(argv) < 3 or argv[1] not in {"balances", "orders", "trades"}:
+        return False
+    if argv[0].replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe") != "gemini":
+        return False
+    account, _ = _leading_option(argv[2:], "--account")
+    return bool(account and account.strip() and not account.startswith("-"))
+
+
+def _inventory_command(executable: str | None, argv: list[str]) -> tuple[_Match | None, bool]:
+    """Classify a bounded inventory row without changing live process classification."""
+    match, exhausted = classify_command(executable, argv)
+    if match is not None:
+        if match[0].tool == "gemini-cli" and _exchange_command(argv):
+            return None, False
+        return match, False
+    path = (executable or (argv[0] if argv else "")).replace("\\", "/").lower()
+    if path.endswith("/claude-desktop/claude-desktop"):
+        return (ProcessRule("claude-desktop", "Claude Desktop", None, "app"), None), False
+    if path.endswith("/lm studio/lm-studio"):
+        return (EXECUTABLES["lms"], None), False
+    base = path.rsplit("/", 1)[-1].removesuffix(".exe")
+    if base in _SERVING_COMMANDS or base == "text-generation-launcher":
+        extra, unread = _inventory_console(base, argv[1:])
+    elif _PYTHON.fullmatch(base):
+        extra, unread = _inventory_python(argv[1:])
+    elif base in {"node", "nodejs", "npx", "npm", "pnpm", "yarn", "bunx"}:
+        extra, unread = _inventory_node(base, argv[1:])
+    else:
+        return None, exhausted
+    return extra, extra is None and (exhausted or unread)
+
+
 def _target(launcher: str, args: list[str]) -> tuple[_Target | None, bool]:
     """Only the executed module, script or command, using the launcher's grammar.
 
@@ -943,12 +1064,13 @@ class RuntimeProcessConnector(BaseConnector, _NoDump):
     def analyze(self, records: Iterable[dict[str, Any]]) -> Iterable[Finding]:
         runs: dict[tuple[str, str, str], _Run] = {}
         truncated = unread = 0
+        classifier = _inventory_command if self.offline else classify_command
         for raw in records:
             self.ctx.examined()
             rec = self._normalise(raw)
             if rec is None:
                 continue
-            match, undecided = classify_command(rec["exe"], rec["argv"])
+            match, undecided = classifier(rec["exe"], rec["argv"])
             # Live collection counts every cut command line itself, AI tool or not.
             if rec["argv_truncated"] and self.offline:
                 truncated += 1
@@ -1206,7 +1328,7 @@ class RuntimeProcessConnector(BaseConnector, _NoDump):
                     f"{run.processes} running process(es) of {what} ({', '.join(sorted(run.executables))})"
                 ),
                 location=f"{run.host}",
-                weight=0.85,
+                weight=0.5 if rule == _MODEL_ARGUMENT else 0.85,
                 signature=rule.signature,
             )
         )
@@ -1225,6 +1347,10 @@ class RuntimeProcessConnector(BaseConnector, _NoDump):
             }
         )
         f.metadata["observation_source"] = "process-inventory" if self.offline else "live-proc"
+        if rule == _MODEL_ARGUMENT:
+            f.metadata["limitations"] = [
+                "A model argument does not establish a request, provider, loaded model or agent behavior."
+            ]
         if run.observed_at:
             f.metadata["observed_at"] = run.observed_at
         if run.inspections:

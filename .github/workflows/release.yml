@@ -6,9 +6,10 @@ name: Release candidate evidence
 # then waits for approval in the protected environment of that name, checks out
 # nothing and uploads the exact attested wheel and sdist through PyPI trusted
 # publishing; no package-index token is stored anywhere. A pypi upload also
-# requires the maintainer's tag v<version> on the reviewed commit. A GitHub
-# release stays a separate maintainer action. An explicit opt-in attaches
-# verified evidence to an existing release after protected PyPI publication.
+# requires a review declaration on the exact commit and the maintainer's tag
+# v<version> on that commit. A GitHub release stays a separate maintainer
+# action. An explicit opt-in attaches verified evidence to an existing
+# release after protected PyPI publication.
 on:
   workflow_dispatch:
     inputs:
@@ -41,6 +42,10 @@ on:
           - none
           - testpypi
           - pypi
+      review_comment_id:
+        description: Numeric GitHub commit comment ID of the review declaration (required for pypi)
+        required: false
+        type: string
       attach_github_release:
         description: Attach verified evidence to an existing GitHub release for this version (pypi only)
         required: true
@@ -181,6 +186,25 @@ jobs:
         run: |
           pip-audit --require-hashes --strict --progress-spinner off \
             -r requirements.lock -f cyclonedx-json -o "$CANDIDATE_DIR/runtime-sbom.cdx.json"
+      - name: Verify the production review declaration on the exact commit
+        if: inputs.publish == 'pypi'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_COMMENT_ID: ${{ inputs.review_comment_id }}
+          REVIEWER_ID: ${{ vars.RELEASE_REVIEWER_ID }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$REVIEW_COMMENT_ID" =~ ^[1-9][0-9]{0,18}$ && "$REVIEWER_ID" =~ ^[1-9][0-9]{0,18}$ ]]; then
+            echo "Production requires a numeric review_comment_id and configured RELEASE_REVIEWER_ID" >&2
+            exit 1
+          fi
+          gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA?per_page=1" > "$RUNNER_TEMP/review-commit.json"
+          gh api "repos/$GITHUB_REPOSITORY/comments/$REVIEW_COMMENT_ID" > "$RUNNER_TEMP/review-comment.json"
+          python -m tools.release.review \
+            --comment "$RUNNER_TEMP/review-comment.json" --commit "$RUNNER_TEMP/review-commit.json" \
+            --output "$CANDIDATE_DIR/release-review.json" --repository "$GITHUB_REPOSITORY" \
+            --sha "$GITHUB_SHA" --comment-id "$REVIEW_COMMENT_ID" --reviewer-id "$REVIEWER_ID" \
+            --actor-id "$GITHUB_ACTOR_ID" --triggering-actor "$GITHUB_TRIGGERING_ACTOR"
       - name: Record source identity, dependency pins and file digests
         run: |
           cp requirements.lock requirements-build.lock requirements-ci.lock \
@@ -326,6 +350,7 @@ jobs:
           PUBLISH: ${{ inputs.publish }}
         run: |
           set -euo pipefail
+          [[ "$PUBLISH" == "testpypi" || "$PUBLISH" == "pypi" ]] || exit 1
           sha256sum --check SHA256SUMS
           wheels=(nexusshadowscan-*.whl)
           sdists=(nexusshadowscan-*.tar.gz)
@@ -356,6 +381,29 @@ jobs:
             fi
           fi
           echo "Publishing NexusShadowScan $version to $PUBLISH from $GITHUB_SHA"
+      - name: Recheck the attested review against GitHub before production approval
+        if: inputs.publish == 'pypi'
+        working-directory: publication-input
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_COMMENT_ID: ${{ inputs.review_comment_id }}
+          REVIEWER_ID: ${{ vars.RELEASE_REVIEWER_ID }}
+        run: |
+          set -euo pipefail
+          # The previous step verified SHA256SUMS. Require the receipt in that
+          # exact set, then detect a comment that was withdrawn or changed.
+          grep -Eq '^[0-9a-f]{64}  release-review\.json$' SHA256SUMS
+          [[ "$REVIEW_COMMENT_ID" =~ ^[1-9][0-9]{0,18}$ && "$REVIEWER_ID" =~ ^[1-9][0-9]{0,18}$ ]]
+          url="https://github.com/$GITHUB_REPOSITORY/commit/$GITHUB_SHA#commitcomment-$REVIEW_COMMENT_ID"
+          expected="$(jq -er --arg sha "$GITHUB_SHA" --arg url "$url" --arg uid "$REVIEWER_ID" '
+            select(.commit == $sha and .comment_url == $url and (.reviewer_id | tostring) == $uid)
+            | .body_sha256 | select(test("^[0-9a-f]{64}$"))' release-review.json)"
+          actual="$(gh api "repos/$GITHUB_REPOSITORY/comments/$REVIEW_COMMENT_ID" |
+            jq -ej --arg url "$url" --arg uid "$REVIEWER_ID" --arg actor "$GITHUB_TRIGGERING_ACTOR" '
+              select(.html_url == $url and .created_at == .updated_at and (.user.id | tostring) == $uid)
+              | select(.user.type == "User" and (.user.login | ascii_downcase) != ($actor | ascii_downcase))
+              | .body | strings' | sha256sum)"
+          [[ "${actual%% *}" == "$expected" ]]
 
   publish:
     needs: [publication-input, publication-gate]
