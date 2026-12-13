@@ -13,6 +13,51 @@ Counts and figures quoted in an entry are those of its date.
 
 ## Unreleased
 
+### Polyglot lexer hardening and ADR-004 Option C `tree-sitter` differential oracle (December 13)
+
+- **Module split and lexer complexity.** `connectors/code/source_ranges.py`
+  splits into `source_ranges.py` (`1,136` lines; Python and
+  JavaScript/TypeScript/JSX lexing, with `_legacy_fstring_ranges` at `35` and
+  `_JavaScriptLexer._code` at `34` decomposed to or below `C901=15` and
+  `_javascript_regex_end` scanning plain runs via `_JS_REGEX_SPECIAL`) and
+  `source_lexer.py` (`1,118` lines; polyglot `_SourceLexer`, every function at or
+  below `C901=15`).
+- **Dialect hardening across five language families:**
+  - **C# 11+:** raw string literals with `k >= 3` quotes (`"""..."""`,
+    `""""...""""`) and multi-dollar interpolated raw strings (`$"""..."""`,
+    `$$"""...{{expr}}..."""`) enforcing the exact `d <= m < 2d` opening-brace
+    interpolation rule, failing closed (`incomplete = True`) on excess opening
+    braces, unmatched closing brace runs or trailing quote-count mismatches, and
+    scanning long `$` runs in amortized `O(1)` per character.
+  - **Scala:** raw `"""..."""` strings with more than three trailing quotes,
+    `s"..."` / `f"..."` / `raw"..."` / custom identifier string interpolators
+    (`$$` escape, `$ident` variable unmasking, `${expr}` block unmasking,
+    fail-closed on malformed `$`), and single-quote disambiguation between `'a'`
+    character literals, Scala 2 `'symbol` literals and Scala 3 `'{ expr }` /
+    `'[ Type ]` macro quotes.
+  - **Ruby:** inert `%q` / `%w` / `%i` / `%s` percent literals, `%Q` / `%W` /
+    `%I` / `%r` / `%x` percent literals (preserving fail-closed EOF masking when
+    `#{` interpolation appears), `/.../imx` regular-expression literals with
+    `[/]` character classes, `def /` and `:/` exclusions, `$'` / `$"` / `` $` ``
+    / `$/` globals, `?c` character literals, and bounded dual-reading
+    `_common_spans` resolution for ambiguous `ident /.../` slashes so executable
+    code between two divisions is never hidden.
+  - **PHP and leading shebangs:** PHP double-quoted `{$expr}` curly
+    interpolations now unmask executable calls while keeping plain JSON braces
+    masked, and leading `#!` hashbang/shebang lines at byte 0 (or after a UTF-8
+    BOM) are masked in JavaScript/TypeScript (ECMAScript 2023 §12.5), Rust
+    (excluding `#![...]` inner attributes, even across trivia), C#, Scala,
+    Kotlin, Swift and Dart.
+- **Differential oracle ([ADR-004](adrs/004-source-parsing-strategy.md) Option C).**
+  `ADR-004` is now **Accepted** under Option C via `tools/lexer_oracle.py`
+  (`make lexer-oracle`) and `requirements-oracle.lock` (wheel-only SHA-256
+  digests for `tree-sitter==0.27.0` and nine grammar wheels across Linux and
+  macOS on CPython 3.11 to 3.14, audited in `make audit` and CI). On its initial
+  run over the evaluation corpora and `tests/fixtures/`, the oracle caught the
+  missing JavaScript/TypeScript `#!` hashbang handling across four real-world
+  `.ts` files; all bundled polyglot samples now compare with zero skips and zero
+  discrepancies.
+
 ### Pre-install lockfile parity gate, Scorecard fuzzing detection and `codespell` hygiene (December 13)
 
 - **Lockfile parity gate.** `tools/lockfiles.py` (`make lockfiles`, also wired
