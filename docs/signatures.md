@@ -377,6 +377,10 @@ and tests, which call and test the products they detect.
   models while `gpt-4.1-mini`, `gpt-35-turbo` and `command-r-plus` are. The sole deliberate exception is
   `anthropic\.claude-`, unanchored in `provider.anthropic` so that a Bedrock Claude id
   (`us.anthropic.claude-3-5-sonnet-20241022-v2:0`) attributes both the platform and the model vendor.
+  Versioned Bedrock Mistral and DeepSeek R1 identifiers also attribute both vendors.
+  The qualified forms `cohere:command-r-plus` and `mistral:mistral-large` require a complete
+  recognized family name on the right of the colon. This keeps `cohere:command-line`
+  and `mistral:mistral-large.md` outside those signatures.
   LiteLLM-style routes (`bedrock/`, `vertex_ai/`, `azure/`, `anthropic/`, `openai/`, `gemini/`, `mistral/`,
   `cohere/`, `xai/`, `deepseek/`, `openrouter/`, `together_ai/`, `groq/`, `ollama/`, `huggingface/`,
   `perplexity/`, `cerebras/`, `voyage/`) attribute the routed provider. A route must carry a model id after the

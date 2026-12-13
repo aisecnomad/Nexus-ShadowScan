@@ -255,7 +255,11 @@ import or dependency corroboration. An explicitly constructed
 `FunctionInvokingChatClient` is not a lexical indicator; registered through
 dependency injection or held in fields, it is reported as framework usage. Only
 C# files that name `Microsoft.Extensions.AI` run the tool-loop proof and its
-token budget.
+token budget. The C# lexer matches the opening and closing quote counts
+of raw strings, so a prompt enclosed by four quotes may contain a
+triple-quoted example. The number of dollar signs determines how many
+braces open or close an interpolation. An unmatched delimiter leaves the
+scan incomplete.
 Other languages, and framework code patterns from custom signature packs in any
 language, use lexical signatures and require matching framework import/dependency
 corroboration before agent classification; uncorroborated lexical framework code
@@ -323,6 +327,19 @@ tokenizer is quadratic in a line's length, a file with a line over 10,000
 characters is not classified. Notebooks and other languages are unchanged, and
 their comments still count: a lexer span that starts with `//` or `#` can be a
 template or interpolated piece of code.
+
+A recognized Dify export attributes providers to the workflow from its
+declared model identifiers. For chat, agent-chat and completion apps this
+reads `model_config.model`. Workflow and advanced-chat apps use the active
+LLM nodes and constant agent parameters with an LLM model selector. Both
+a literal provider field and a model identifier are required. A prompt,
+a disabled node or a variable selector cannot establish a provider through
+this projection. A matched model can name both its vendor and hosting
+platform. This records a declaration, with one signal per provider per file
+at a weight of at most 0.5. The workflow finding retains no raw selector,
+claims no source line for the projection and makes no runtime assertion.
+Limits on graph documents, graph nodes and distinct model identifiers
+mark excess input incomplete. Template handling remains unchanged.
 
 Model identifiers are medium-weight provider evidence. Quoted literals in
 source files and notebook code cells (comments are skipped where the lexer
@@ -1116,6 +1133,19 @@ names and capabilities as evidence, and carries the tag `declared-disabled` (not
 when no server is left enabled. `metadata.server_count` counts the servers that
 are not declared disabled and `metadata.disabled_server_count` the others. An
 entry with no command, URL or package is not a server, whatever its flag.
+
+A named `.codex-plugin/plugin.json` or `.claude-plugin/plugin.json` can
+declare `"mcpServers": "./.mcp.json"`. ShadowScan correlates that exact
+reference with the plugin root's `.mcp.json` only when the same scan reads
+both regular files as strict JSON and successfully parses a nonempty
+`mcpServers` object. It never opens an extra file or follows a URL from the
+manifest. The existing MCP finding lists the declaring clients under
+`metadata.plugin_clients` and uses the sole explicit client for
+`metadata.client` when only one is present. If both declare the same
+file, `metadata.client` retains the default Claude Code filename attribution.
+A missing, excluded, linked, empty or ambiguous target leaves the scan
+incomplete. For a partial scan
+that includes a plugin manifest, include the target in scope as well.
 
 Gemini CLI's `httpUrl` (Streamable HTTP) is read as an MCP endpoint, like
 `url`, `serverUrl` and `endpoint`; an entry with more than one of them is

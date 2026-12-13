@@ -191,6 +191,7 @@ _BOOLEAN_CONNECTOR_KEYS: dict[str, frozenset[str]] = {
     "saas.generic": frozenset({"keep_all"}),
     "saas.github-apps": frozenset({"include_unrecognized_apps"}),
     "saas.microsoft-teams": frozenset({"include_store"}),
+    "saas.slack": frozenset({"ai_focused"}),
 }
 _IDENTIFIER_RX = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 # The identifiers a diagnostic quotes back (see _plain_identifier).

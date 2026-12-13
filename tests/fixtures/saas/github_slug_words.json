@@ -1,0 +1,11 @@
+{
+  "total_count": 6,
+  "installations": [
+    {"id": 1, "app_slug": "design-AI", "permissions": {"metadata": "read"}},
+    {"id": 2, "app_slug": "ai_checklist", "permissions": {"contents": "write"}},
+    {"id": 3, "app_slug": "docs-ai-checker", "permissions": {"issues": "write"}},
+    {"id": 4, "app_slug": "maintainer-tools", "permissions": {"contents": "write"}},
+    {"id": 5, "app_slug": "email-notifier", "permissions": {"issues": "write"}},
+    {"id": 6, "app_slug": "aide", "permissions": {"issues": "write"}}
+  ]
+}

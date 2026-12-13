@@ -1,0 +1,19 @@
+[
+  {
+    "@odata.type": "#microsoft.graph.servicePrincipal",
+    "id": "projected",
+    "appId": "staffing",
+    "servicePrincipalType": "Application",
+    "displayName": "Staffing planner",
+    "agentIdentityBlueprintId": "14BE20EB-B3E8-40B1-BCA1-1A742090DA47"
+  },
+  {
+    "@odata.type": "#microsoft.graph.servicePrincipal",
+    "id": "ordinary",
+    "appId": "scheduling",
+    "servicePrincipalType": "Application",
+    "displayName": "Shift planner",
+    "agentIdentityBlueprintId": null,
+    "tags": ["AgentIdentity"]
+  }
+]

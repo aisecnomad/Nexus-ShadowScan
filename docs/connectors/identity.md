@@ -95,6 +95,16 @@ an approved resource identity.
 A service principal exported with conflicting records is reported the same way,
 keeping AI evidence from up to 16 of its snapshots (64 evidence items).
 
+An export may project `agentIdentityBlueprintId` onto a record explicitly typed
+as a base `servicePrincipal`. A nonzero GUID keeps an otherwise eligible principal
+in inventory with `agent-blueprint-hint` and
+`metadata.agent_identity_blueprint_hint`. On its own this is possible-confidence
+evidence. It does not enable registry approval, change first-party exclusions
+or replace a listed Agent ID. A display tag alone is insufficient. A malformed
+non-null projection makes the scan incomplete and preserves independent grants.
+A conflicting Agent ID blueprint makes the principal unresolved and prevents a
+registry binding. The live service principal query remains unchanged.
+
 ### Microsoft Agent 365 packages (opt-in)
 
 `include_agent_registry: true` lists the Microsoft Agent 365 catalog

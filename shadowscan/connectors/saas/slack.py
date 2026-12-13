@@ -24,12 +24,36 @@ from typing import Any, ClassVar
 from requests import RequestException
 
 from shadowscan.connectors.base import BaseConnector, ConnectorContext, ConnectorError
-from shadowscan.connectors.common import failure_summary, finalize
-from shadowscan.connectors.identity.common import app_product_or_hint, assess_app, summarize_scopes
+from shadowscan.connectors.common import config_boolean, failure_summary, finalize
+from shadowscan.connectors.identity.common import (
+    app_product_or_hint,
+    assess_app,
+    common_ai_words_only,
+    summarize_scopes,
+)
 from shadowscan.connectors.offline import UNCOLLECTED_NEXT_PAGE
 from shadowscan.models import Evidence, Finding, Kind, Surface
 from shadowscan.utils.http import HttpClient, HttpError
 from shadowscan.utils.text import get_path, parse_timestamp, to_iso
+
+# Narrow opt-in suppression list. Keep unknown, administrative and elevated
+# scopes for review even if a signature pack does not yet classify them.
+_ROUTINE_SCOPES = frozenset(
+    {
+        "app_mentions:read",
+        "channels:history",
+        "channels:read",
+        "chat:write",
+        "commands",
+        "files:read",
+        "im:history",
+        "im:read",
+        "reactions:read",
+        "reactions:write",
+        "users:read",
+        "users:read.email",
+    }
+)
 
 
 class _SlackExport:
@@ -68,11 +92,13 @@ class SlackConnector(BaseConnector):
             "admin.apps.* and team.integrationLogs as an org-level token requires; "
             "required for offline exports without a team record"
         ),
+        "ai_focused": "omit apps with routine scopes and no specific AI signal (default false)",
         "input": "offline: JSON export of users / apps / integration logs",
     }
 
     def __init__(self, ctx: ConnectorContext):
         super().__init__(ctx)
+        self.ai_focused = config_boolean(ctx.get("ai_focused", False), "ai_focused")
         self.team_id = ctx.get("team_id", env="SLACK_TEAM_ID")
         if self.team_id is not None and not self._workspace_id_valid(self.team_id):
             raise ConnectorError("saas.slack: team_id must be a Slack workspace ID")
@@ -471,6 +497,24 @@ class SlackConnector(BaseConnector):
             return None
         return kind
 
+    def _retain_app(
+        self, finding: Finding, status: str, scoped_bot: bool, names: tuple[str | None, ...]
+    ) -> bool:
+        if app_product_or_hint(finding) or status == "requested":
+            return True
+        policies = {tag for tag in finding.tags if tag.startswith("policy.")}
+        if not policies and not scoped_bot:
+            return False
+        if not self.ai_focused or status == "restricted" or policies - {"policy.data-access-scopes"}:
+            return True
+        if not set(finding.permissions) <= _ROUTINE_SCOPES:
+            return True
+        # A standalone "AI" in a name or description is sufficient to
+        # retain an app for review, even without a product signature.
+        if any(re.search(r"(?i)\bai\b", text) for text in names if text):
+            return True
+        return "ai-name-hint" in finding.tags and not common_ai_words_only(self.index, names)
+
     def _app_finding(
         self,
         app_id: str,
@@ -515,12 +559,14 @@ class SlackConnector(BaseConnector):
             first_seen=installed_at,
             last_seen=to_iso(parse_timestamp((bot or {}).get("updated"))),
         )
+        publisher = app.get("publisher") or get_path(app, "app_homepage_url")
+        description = app.get("description") or app.get("additional_info")
         assess_app(
             self.index,
             f,
             name=name,
-            publisher=app.get("publisher") or get_path(app, "app_homepage_url"),
-            description=app.get("description") or app.get("additional_info"),
+            publisher=publisher,
+            description=description,
             urls=[
                 app.get("app_homepage_url"),
                 app.get("privacy_policy_url"),
@@ -530,10 +576,9 @@ class SlackConnector(BaseConnector):
             # Slack app ids are what a rule pack's client_id signal binds.
             client_id=app_id,
         )
-        interesting = (
-            app_product_or_hint(f) or any(t.startswith("policy.") for t in f.tags) or status == "requested"
-        )
-        if not interesting and not (bot and scope_names):
+        if not self._retain_app(
+            f, status, bool(bot and scope_names), (name, app.get("publisher"), description)
+        ):
             return None
         f.add_evidence(
             Evidence(

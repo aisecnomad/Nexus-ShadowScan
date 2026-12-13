@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "ruff": "0.17.4",
+  "ruff": "0.17.6",
   "functions": {
     "shadowscan/cli/_diff.py::diff": 17,
     "shadowscan/comparison.py::_collection_scope": 20,
@@ -42,7 +42,7 @@
     "shadowscan/connectors/code/responses_loops.py::_single_dispatch": 17,
     "shadowscan/connectors/code/responses_loops.py::responses_dispatch_lines": 17,
     "shadowscan/connectors/code/responses_loops.py::responses_tool_loop_lines": 21,
-    "shadowscan/connectors/code/semantic_config.py::structured_code_matches": 28,
+    "shadowscan/connectors/code/semantic_config.py::structured_code_matches": 25,
     "shadowscan/connectors/code/semantic_config.py::validate_agent_manifest": 23,
     "shadowscan/connectors/code/skill_audit.py::audit_skill_text": 20,
     "shadowscan/connectors/code/source_capabilities.py::configured_capabilities": 22,
@@ -59,8 +59,6 @@
     "shadowscan/connectors/code/source_semantics.py::_javascript_declaration_names": 16,
     "shadowscan/connectors/code/source_semantics.py::bound_source_matches": 24,
     "shadowscan/connectors/code/source_semantics.py::python_may_bind": 17,
-    "shadowscan/connectors/code/tool_attribution.py::python_tool_regions": 127,
-    "shadowscan/connectors/code/tool_attribution.py::python_tool_regions.<locals>.resolve": 21,
     "shadowscan/connectors/common.py::apply_matches": 25,
     "shadowscan/connectors/endpoint/runtime.py::MCPInventoryConnector.analyze": 30,
     "shadowscan/connectors/endpoint/runtime.py::_records": 23,
@@ -127,7 +125,7 @@
     "shadowscan/connectors/code/source_semantics.py": 2784,
     "shadowscan/connectors/code/walk.py": 3161,
     "shadowscan/connectors/gateway/logs.py": 2092,
-    "shadowscan/connectors/identity/entra.py": 2157,
+    "shadowscan/connectors/identity/entra.py": 2120,
     "shadowscan/signatures/matcher.py": 2984
   }
 }

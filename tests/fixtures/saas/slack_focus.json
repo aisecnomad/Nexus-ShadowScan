@@ -1,0 +1,14 @@
+[
+  {"_kind": "team", "id": "T1", "name": "Example", "domain": "example"},
+  {"_kind": "approved_app", "app": {"id": "A1", "name": "Transit timetable"}, "scopes": ["chat:write"]},
+  {"_kind": "approved_app", "app": {"id": "A2", "name": "Claims Agent Desk"}, "scopes": [{"name": "users:read"}]},
+  {"_kind": "bot_user", "id": "U2", "is_bot": true, "profile": {"api_app_id": "A2"}},
+  {"_kind": "approved_app", "app": {"id": "A3", "name": "Support Bot", "description": "Generates responses using a local LLM"}, "scopes": ["chat:write"]},
+  {"_kind": "approved_app", "app": {"id": "A4", "name": "Approvals"}, "scopes": ["admin.apps:write"]},
+  {"_kind": "approved_app", "app": {"id": "A5", "name": "Minutes", "app_homepage_url": "https://tactiq.io/"}},
+  {"_kind": "approved_app", "app": {"id": "A6", "name": "Claude"}},
+  {"_kind": "app_request", "app": {"id": "A7", "name": "Operations calendar"}, "user": {"id": "U7"}},
+  {"_kind": "restricted_app", "app": {"id": "A8", "name": "Staff notices"}, "scopes": ["chat:write"]},
+  {"_kind": "approved_app", "app": {"id": "A9", "name": "Events"}, "scopes": ["chat:write", "future:capability"]},
+  {"_kind": "approved_app", "app": {"id": "A10", "name": "Design AI Studio"}, "scopes": ["channels:history"]}
+]

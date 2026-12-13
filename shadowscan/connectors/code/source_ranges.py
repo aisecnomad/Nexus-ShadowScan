@@ -1087,6 +1087,7 @@ class _Literal:
     verbatim: bool = False
     interpolation: str = ""
     multiline: bool = False
+    raw_braces: int = 0  # Number of $ characters before a C# raw string.
 
 
 @dataclass
@@ -1337,6 +1338,12 @@ def _literal_prefix(text: str, i: int, language: str) -> str:
     return ""
 
 
+# A C# raw string encloses any run of quotes shorter than its delimiter.
+# Consume each run only once, even when a large delimiter almost matches.
+_CSHARP_QUOTE_RUN = re.compile('"+')
+_CSHARP_BRACE_RUN = re.compile(r"\{+|\}+")
+
+
 def _open_literal(
     text: str,
     i: int,
@@ -1347,7 +1354,7 @@ def _open_literal(
 ) -> tuple[_Literal, int]:
     """Return the literal opened by ``prefix`` at ``i`` and the quote at ``q``, and the index after it."""
     quote = text[q]
-    # C# raw string literals open with three quotes and no "@": `@"""x"" y"` is a verbatim string whose
+    # C# raw strings open with at least three quotes and no "@". `@"""x"" y"` is a verbatim string whose
     # text starts with an escaped quote.
     verbatim_dotnet = language == "dotnet" and "@" in prefix
     triple = (
@@ -1359,6 +1366,17 @@ def _open_literal(
     if quote == "'" and language in {"dart", "ruby"} and text.startswith("'''", q):
         triple = True
     opener = quote * (3 if triple else 1)
+    raw_braces = 0
+    if triple and language == "dotnet" and dialect == ".cs":
+        run = _CSHARP_QUOTE_RUN.match(text, q)
+        assert run is not None
+        opener = run.group()
+        if prefix == "$":
+            # _literal_prefix recognizes the final $ immediately before the
+            # quotes. Count the whole run once, after seeing the delimiter.
+            while i and text[i - 1] == "$":
+                i -= 1
+            raw_braces = q - i
     close = opener + (prefix if language == "swift" and prefix.startswith("#") else "")
     interpolation = ""
     if (language == "dart" and prefix != "r") or dialect in {".kt", ".kts"}:
@@ -1376,6 +1394,7 @@ def _open_literal(
         and not (prefix == "r" or "@" in prefix or prefix.startswith("#") or triple and language == "dotnet"),
         verbatim="@" in prefix,
         interpolation=interpolation,
+        raw_braces=raw_braces,
         multiline=triple or quote == "`" or "@" in prefix or _spans_lines(quote, language, dialect),
     )
     return literal, q + len(opener)
@@ -1504,10 +1523,43 @@ class _SourceLexer:
         self.php_code = True
         return opening + 2
 
+    def _end_interpolation(self, i: int) -> int:
+        """Close the innermost expression and resume its literal after the delimiter."""
+        self.modes.pop()
+        literal = self.modes[-1]
+        assert isinstance(literal, _Literal)
+        end = i + 1
+        if literal.raw_braces:
+            run = _CSHARP_BRACE_RUN.match(self.text, i)
+            assert run is not None
+            end = run.end()
+            if not literal.raw_braces <= end - i < 2 * literal.raw_braces:
+                self.incomplete = True
+        self.spans.append((i, end))
+        literal.start = end
+        return end
+
     def _literal(self, i: int, mode: _Literal) -> int:
         """Walk literal text to its close or to the start of an interpolation expression."""
         text, size = self.text, self.size
         while i < size:
+            if mode.raw_braces and text[i] in "{}":
+                # With N dollar signs, fewer than N braces are literal. Up to
+                # N-1 literal braces may adjoin the interpolation delimiter.
+                run = _CSHARP_BRACE_RUN.match(text, i)
+                assert run is not None
+                width = run.end() - i
+                if width < mode.raw_braces:
+                    i = run.end()
+                    continue
+                if width >= 2 * mode.raw_braces or text[i] == "}":
+                    self.incomplete = True
+                if text[i] == "}":
+                    i = run.end()
+                    continue
+                self.spans.append((mode.start, run.end()))
+                self.modes.append(_Expression("}"))
+                return run.end()
             if mode.interpolation and text.startswith(mode.interpolation, i):
                 # In C# escaped braces are text, not interpolation delimiters.
                 if mode.interpolation == "{" and text.startswith("{{", i):
@@ -1521,6 +1573,18 @@ class _SourceLexer:
                 i += 2
             elif mode.escaped and text[i] == "\\":
                 i = min(size, i + 2)
+            elif text[i] == '"' and self.dialect == ".cs" and mode.close.startswith('"""'):
+                run = _CSHARP_QUOTE_RUN.match(text, i)
+                assert run is not None
+                width = run.end() - i
+                if width < len(mode.close):
+                    i = run.end()
+                    continue
+                if width > len(mode.close):
+                    self.incomplete = True
+                self.spans.append((mode.start, run.end()))
+                self.modes.pop()
+                return run.end()
             elif text.startswith(mode.close, i):
                 end = i + len(mode.close)
                 self.spans.append((mode.start, end))
@@ -1613,12 +1677,7 @@ class _SourceLexer:
                 if text[i] == mode.close:
                     mode.depth -= 1
                     if not mode.depth:
-                        spans.append((i, i + 1))
-                        self.modes.pop()
-                        literal = self.modes[-1]
-                        assert isinstance(literal, _Literal)
-                        literal.start = i + 1
-                        return i + 1
+                        return self._end_interpolation(i)
                     i += 1
                     continue
                 if text[i] == ("(" if mode.close == ")" else "{"):
