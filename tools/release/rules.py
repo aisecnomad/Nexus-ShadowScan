@@ -66,14 +66,13 @@ def _boolean(parameters: dict[str, Any], field: str) -> bool:
     return value
 
 
-def _validate_ruleset(
+def _validate_ruleset_header(
     ruleset: Any,
     *,
     repository: str,
     ruleset_id: int,
     default_branch: str,
-    require_active: bool = True,
-    require_ci_gate: bool = True,
+    require_active: bool,
 ) -> dict[str, Any]:
     if not isinstance(repository, str) or not _REPOSITORY.fullmatch(repository):
         raise ValueError("invalid repository")
@@ -98,7 +97,10 @@ def _validate_ruleset(
         raise ValueError("full ruleset response must expose bypass_actors; omission cannot prove no bypass")
     if ruleset["bypass_actors"] != []:
         raise ValueError("merge rules must have an explicit empty bypass_actors list")
-    conditions = ruleset.get("conditions")
+    return ruleset
+
+
+def _validate_ruleset_conditions(conditions: Any) -> None:
     if not isinstance(conditions, dict) or set(conditions) != {"ref_name"}:
         raise ValueError("merge rules must have unambiguous branch conditions")
     refs = conditions["ref_name"]
@@ -109,7 +111,9 @@ def _validate_ruleset(
         or refs["exclude"] != []
     ):
         raise ValueError("merge rules must match exactly main or the default branch without exclusions")
-    rules = ruleset.get("rules")
+
+
+def _index_rules(rules: Any) -> dict[str, dict[str, Any]]:
     if not isinstance(rules, list) or not rules:
         raise ValueError("merge rules must contain a nonempty rule list")
     by_type: dict[str, dict[str, Any]] = {}
@@ -125,7 +129,10 @@ def _validate_ruleset(
     for rule_type in ("required_signatures", "non_fast_forward"):
         if rule_type not in by_type or by_type[rule_type].get("parameters", {}) != {}:
             raise ValueError(f"merge rules require {rule_type}")
-    approval = by_type["pull_request"]["parameters"]
+    return by_type
+
+
+def _validate_pull_request_rule(approval: dict[str, Any]) -> None:
     for field in (
         "dismiss_stale_reviews_on_push",
         "require_code_owner_review",
@@ -138,7 +145,9 @@ def _validate_ruleset(
     count = approval.get("required_approving_review_count")
     if type(count) is not int or count < 1 or approval["dismiss_stale_reviews_on_push"] is not True:
         raise ValueError("merge rules require at least one approval and stale-review dismissal")
-    checks = by_type["required_status_checks"]["parameters"]
+
+
+def _validate_status_checks_rule(checks: dict[str, Any], *, require_ci_gate: bool) -> None:
     if _boolean(checks, "strict_required_status_checks_policy") is not True:
         raise ValueError("merge rules require strict status checks")
     if "do_not_enforce_on_create" in checks:
@@ -162,7 +171,10 @@ def _validate_ruleset(
         names.add(check["context"])
     if "analyze" not in names or (require_ci_gate and "CI gate" not in names):
         raise ValueError("merge rules require CI gate and analyze status checks")
-    tools = by_type["code_scanning"]["parameters"].get("code_scanning_tools")
+
+
+def _validate_code_scanning_rule(parameters: dict[str, Any]) -> None:
+    tools = parameters.get("code_scanning_tools")
     if not isinstance(tools, list) or not tools:
         raise ValueError("merge rules require code scanning tools")
     codeql = False
@@ -180,12 +192,38 @@ def _validate_ruleset(
             codeql = True
     if not codeql:
         raise ValueError("merge rules require CodeQL to block medium or higher security alerts")
+
+
+def _validate_ruleset(
+    ruleset: Any,
+    *,
+    repository: str,
+    ruleset_id: int,
+    default_branch: str,
+    require_active: bool = True,
+    require_ci_gate: bool = True,
+) -> dict[str, Any]:
+    checked = _validate_ruleset_header(
+        ruleset,
+        repository=repository,
+        ruleset_id=ruleset_id,
+        default_branch=default_branch,
+        require_active=require_active,
+    )
+    _validate_ruleset_conditions(checked.get("conditions"))
+    by_type = _index_rules(checked.get("rules"))
+    _validate_pull_request_rule(by_type["pull_request"]["parameters"])
+    _validate_status_checks_rule(
+        by_type["required_status_checks"]["parameters"],
+        require_ci_gate=require_ci_gate,
+    )
+    _validate_code_scanning_rule(by_type["code_scanning"]["parameters"])
     # Reject non-JSON and non-finite values even in extra, preserved rule fields.
     try:
-        strict_json_loads(json.dumps(ruleset, allow_nan=False))
+        strict_json_loads(json.dumps(checked, allow_nan=False))
     except (ValueError, TypeError, RecursionError):
         raise ValueError("ruleset fields must be unambiguous JSON with finite numbers") from None
-    return ruleset
+    return checked
 
 
 def verify_ruleset(

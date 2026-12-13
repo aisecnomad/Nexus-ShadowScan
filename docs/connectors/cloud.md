@@ -509,16 +509,18 @@ Logic Apps (AI connectors / agent loops; `metadata.trigger_types` lists the
 trigger types, such as `Recurrence`), Web & Function app settings,
 Container Apps, user-assigned identities, role assignments with AI roles.
 Auth: `DefaultAzureCredential` or `access_token` (+ `foundry_token`).
-App settings are read by default (`include_app_settings: true`) with a POST to
-`<site>/config/appsettings/list`. That call returns plaintext setting values and
+App settings are skipped by default (`include_app_settings: false`) so a
+standard Reader identity can scan Azure without Contributor-class permissions.
+Opting in with `include_app_settings: true` sends a POST to
+`<site>/config/appsettings/list`, which returns plaintext setting values and
 needs `Microsoft.Web/sites/config/list/action`, a Contributor-class permission
 that Reader and the usual discovery roles lack. Values are held in memory for
 analysis only: findings keep setting names and redacted previews, and dumps
-redact every value. A denied call is one warning per web app that names the
-permission, and it marks the scan incomplete because those apps were not
-inspected; the rest of the scan continues. Set `include_app_settings: false` to
-skip the call and the permission; web and function apps are then not inspected
-for credentials.
+redact every value. When enabled, a denied call is one warning per web app that
+names the permission, and it marks the scan incomplete because those apps were
+not inspected; the rest of the scan continues. Leave `include_app_settings`
+unset or `false` to skip the call and the permission; web and function apps are
+then not inspected for credentials.
 Resource Graph, ARM and Foundry collections follow pagination. A denied or failed
 diagnostic-settings request is reported as unknown; only a successful empty
 response supports a missing-diagnostics finding.

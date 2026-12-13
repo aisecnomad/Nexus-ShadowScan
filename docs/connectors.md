@@ -35,8 +35,9 @@ the word `permission` in an input-defect diagnostic do not determine those categ
 TLS verification cannot be disabled and `REQUESTS_CA_BUNDLE` / `SSL_CERT_FILE` are
 ignored, so a private endpoint admitted with `--allow-private-origin` behind
 internal PKI fails verification (and the scan is incomplete) unless the connector
-offers an explicit CA option. Only `identity.jwt` does today (`ca_bundle`, JWKS
-endpoint); other connectors trust the default CA store.
+offers an explicit CA option. Only `identity.jwt` (JWKS endpoint) and
+`endpoint.mcp` (A2A Agent Card and JWKS fetches) do today (`ca_bundle`); other
+connectors trust the default CA store.
 
 Every app name, publisher label and description retains only a possible-product
 hint until the same product has non-name corroboration. An app with no established
@@ -1303,9 +1304,9 @@ require their own contract and are not implied by this support. Missing, denied
 or malformed collections remain incomplete; pagination must finish before
 absence can be inferred.
 `subscriptions` lists the subscription IDs to scan (default: every visible
-subscription). `include_app_settings` (default true) reads Web and Function
-app settings, recording names and checking values for credentials; `false`
-skips them.
+subscription). `include_app_settings` (default false) opts in to reading Web
+and Function app settings, recording names and checking values for credentials
+(needs `Microsoft.Web/sites/config/list/action`).
 
 ### `cloud.oci`
 Generative AI Agents (agents, endpoints, tools, knowledge bases), Digital

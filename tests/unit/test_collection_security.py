@@ -310,7 +310,7 @@ def test_azure_listed_subscription_ids_must_be_guids(index):
     ],
 )
 def test_azure_resource_ids_cannot_steer_request_paths(index, resource_id):
-    ctx = context(index, subscriptions=["s1"])
+    ctx = context(index, subscriptions=["s1"], include_app_settings=True)
     connector = AzureConnector(ctx)
     connector._auth = Mock()
     connector._list = Mock(return_value=[])

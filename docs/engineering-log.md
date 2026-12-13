@@ -13,6 +13,51 @@ Counts and figures quoted in an entry are those of its date.
 
 ## Unreleased
 
+### Least-privilege Azure default, CI lockfile CVE fix, and complexity decomposition (December 13)
+
+- **Azure least-privilege default (`cloud.azure`).** `include_app_settings`
+  now defaults to `false` rather than `true`, so a standard Azure `Reader`
+  identity can complete a scan without hitting HTTP 403 incomplete-scan
+  warnings or calling the Contributor-class
+  `Microsoft.Web/sites/config/list/action` endpoint that returns plaintext App
+  Service values. Setting `include_app_settings: true` retains the existing
+  opt-in behavior (in-memory credential analysis, full redaction before
+  persistence, and per-app permission diagnostics on 401/403). Updated
+  connector configuration help, `README.md`, `docs/reference/product-guide.md`,
+  `docs/connectors.md`, `docs/connectors/cloud.md`, `docs/connectors/reference.md`,
+  and `docs/production.md`, and added a default-`false` regression test in
+  `tests/unit/test_cloud_scope_notices.py`. Also updated `docs/connectors.md`
+  to list `endpoint.mcp` alongside `identity.jwt` as connectors accepting
+  `ca_bundle`.
+- **CI lockfile and container base CVE remediation.** Bumped `filelock` from
+  `4.2.12` to `4.3.1` in `requirements-ci-constraints.txt` and
+  `requirements-ci.lock` using PyPI's verified SHA-256 digests
+  (`requires_dist: None`, `requires_python: >=3.11`), clearing all 30 CVEs
+  flagged by `pip-audit` across the five hash-locked requirement files.
+  Refreshed both `FROM` stages in `Dockerfile` to the multi-arch
+  `chainguard/wolfi-base:latest` OCI index digest
+  `sha256:bfabb3bc945076de490603cd5bd0592c5cc1ae32b5f98450816754a08bd0ab3b`
+  (verified on `mirror.gcr.io`, shipping `openssl-4.0-libcrypto` and
+  `openssl-4.0-libssl` `4.0.4-r4`), clearing the Trivy `openssl-4.0`
+  (`4.0.3-r8` -> `4.0.4-r0`) findings.
+- **Complexity and mega-module decomposition.** Split `shadowscan/connectors/cloud/aws.py`
+  (3,528 lines) into `aws.py` (collection and `AwsConnector` facade, < 1,400
+  lines), `aws_analysis.py` (`AwsAnalyzer` collaborator with `RecordDispatch`
+  `handlers=` support), and `aws_helpers.py` (`_EcsInventory` and pure
+  Bedrock/IAM/CloudTrail helpers), preserving all public and test-imported
+  exports in `aws.__all__`. Refactored the highest McCabe complexity outliers
+  below `C901 = 15`: `tool_attribution.py::python_tool_regions` (127),
+  `java_semantics.py::spring_tool_registration_matches` (45),
+  `network/logs.py` (`analyze` 43, `_attribute_flows` 25, `_finding` 18,
+  `_text_lines` 17), `tools/release/rules.py::_validate_ruleset` (39),
+  `source_identity.py::named_construction_spans` (38),
+  `utils/redaction.py::_Sanitizer.discover` (28),
+  `cloud/aws.py` (`analyze` 28, `_iam_policy_signals` 21,
+  `_registry_record_finding` 19), and `cloud/azure.py::AzureConnector.analyze`
+  (19). Tightened `tools/complexity_baseline.json` via
+  `python -m tools.complexity_gate --update` (15 entries dropped, lowering the
+  repository's peak function complexity from 127 to 35).
+
 ### Pinned MCP tool digests are compared at scan time (November 18)
 
 Issue #334 left two items after the AgentBOM inventory import: checking the MCP

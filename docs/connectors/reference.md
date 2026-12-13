@@ -587,7 +587,7 @@ Offline input: JSONL dump of records.
 | `access_token` | ARM token (env AZURE\_ACCESS\_TOKEN); otherwise DefaultAzureCredential from azure-identity |
 | `allow_instance_credentials` | allow managed identity discovery (default false; inherited from options) |
 | `foundry_token` | token for https://ai.azure.com/.default to list Foundry agents (auto-minted with azure-identity) |
-| `include_app_settings` | read App Service settings for names and credential detection (default true). The config/appsettings/list call returns plaintext values and needs Microsoft.Web/sites/config/list/action (Contributor-class); false skips it |
+| `include_app_settings` | read App Service settings for names and credential detection (default false). Opt-in because config/appsettings/list returns plaintext values and needs Microsoft.Web/sites/config/list/action (Contributor-class); true enables it |
 | `input` | offline: JSONL dump of records |
 | `max_input_bytes` | offline: maximum expanded bytes read across all input files (default 256 MiB, hard ceiling 512 MiB) |
 | `max_input_file_bytes` | offline: maximum expanded bytes read from one input file (default 32 MiB, hard ceiling 64 MiB) |

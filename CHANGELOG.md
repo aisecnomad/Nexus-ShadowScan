@@ -8,6 +8,21 @@ explain operator migrations. Earlier per-change entries are preserved in the
 
 ## Unreleased
 
+- Hardening and maintainability pass: `cloud.azure` now defaults
+  `include_app_settings` to `false` so least-privilege Reader scans no longer
+  invoke Contributor-class `Microsoft.Web/sites/config/list/action` or read
+  plaintext App Service settings unless an operator explicitly sets
+  `include_app_settings: true`; `requirements-ci.lock` and
+  `requirements-ci-constraints.txt` bump `filelock` from `4.2.12` to `4.3.1` to
+  clear the 30 `pip-audit` CVEs, and `Dockerfile` refreshes both `FROM` stages
+  to the `chainguard/wolfi-base:latest` digest shipping `openssl-4.0` `4.0.4-r4`;
+  `cloud.aws` is split into `aws.py`,
+  `aws_analysis.py` and `aws_helpers.py` (dropping `aws.py` from 3,528 lines to
+  below the 2,000-line ceiling), and top complexity hotspots in
+  `tool_attribution.py` (`python_tool_regions`, C901 127), `java_semantics.py`,
+  `source_identity.py`, `network/logs.py`, `cloud/azure.py`, `utils/redaction.py`,
+  and `tools/release/rules.py` are decomposed below C901 15 and ratcheted down
+  in `tools/complexity_baseline.json`. Finding IDs are unchanged.
 - An MCP tool definition is now compared with the digest an AgentBOM in the
   sanctioned inventory pins for it, so a tool rewritten after approval is
   flagged by one scan. `endpoint.mcp` tool findings gain

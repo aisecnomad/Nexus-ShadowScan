@@ -73,6 +73,11 @@ Python files.
   a Smithery-hosted MCP URL (base64 or percent-encoded server configuration with
   its keys), are withheld. Reports and `--dump-records` exports from earlier
   builds may hold such values: treat them as sensitive and rescan before sharing.
+  `cloud.azure` now defaults `include_app_settings` to `false` so a standard
+  Reader identity scans Azure without triggering Contributor-class
+  `Microsoft.Web/sites/config/list/action` calls or returning plaintext app
+  settings; operators who rely on Web/Function App setting inspection must set
+  `include_app_settings: true` explicitly.
 - **Findings that change.** `.vs/mcp.json` is read despite the default `.vs`
   exclusion, so Visual Studio solutions can report new MCP configuration,
   attributed to client `Visual Studio`; a directory of that name is skipped like
