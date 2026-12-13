@@ -129,7 +129,7 @@ BUILTIN_CASES: Final[tuple[tuple[str, str], ...]] = (
     (
         "builtin:scala-interpolators-and-quotes.scala",
         'object O {\n  val a = s"hi $name and ${x + 1} $$ok"\n  val b = raw"""line " end""""\n'
-        '  val r = raw"quoted \\"inert\\" tail"\n  val c = \'a\'\n  val sym = \'symbol\n}\n',
+        '  val r = raw"quoted \\"inert\\" \\${x + 2} tail"\n  val c = \'a\'\n  val sym = \'symbol\n}\n',
     ),
     (
         "builtin:csharp-raw-multi-dollar.cs",

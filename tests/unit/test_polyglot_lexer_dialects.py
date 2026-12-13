@@ -276,6 +276,7 @@ def test_scala_raw_and_custom_interpolators_honor_escaped_quotes() -> None:
         "object O {\n"
         '  val s = raw"quoted \\"FakeCall()\\" tail"\n'
         '  val c = custom"prefix \\"AlsoFake()\\" ${RealCall()}"\n'
+        '  val d = raw"backslash before dollar \\${LiveDollarCall()}"\n'
         '  val slash = raw"trailing\\\\"\n'
         "  val live = LiveAgent()\n"
         "}\n"
@@ -285,6 +286,7 @@ def test_scala_raw_and_custom_interpolators_honor_escaped_quotes() -> None:
     assert _is_masked(source, spans, "FakeCall()")
     assert _is_masked(source, spans, "AlsoFake()")
     assert _is_unmasked(source, spans, "RealCall()")
+    assert _is_unmasked(source, spans, "LiveDollarCall()")
     assert _is_unmasked(source, spans, "LiveAgent()")
 
 
