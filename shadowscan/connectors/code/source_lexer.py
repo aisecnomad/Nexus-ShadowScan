@@ -375,10 +375,10 @@ def _open_literal(
     """Return the literal opened by ``prefix`` at ``i`` and the quote at ``q``, and the index after it."""
     quote = text[q]
     # C# raw string literals open with three or more quotes and no "@": `@"""x"" y"` is a verbatim string
-    # whose text starts with an escaped quote.
+    # whose text starts with an escaped quote. F# triple-quoted strings always use fixed 3-quote delimiters.
     verbatim_dotnet = language == "dotnet" and "@" in prefix
     if language == "dotnet" and quote == '"' and not verbatim_dotnet and text.startswith('"""', q):
-        q_end = _run_end(text, q, '"')
+        q_end = q + 3 if dialect == ".fs" else _run_end(text, q, '"')
         opener = text[q:q_end]
         dollars = len(prefix)
         return (
@@ -399,9 +399,10 @@ def _open_literal(
     close = opener + (prefix if language == "swift" and prefix.startswith("#") else "")
     interpolation = _literal_interpolation_token(quote, prefix, language, dialect)
     raw_jvm_triple = triple and dialect in {".kt", ".kts", ".scala"}
-    raw_scala_interp = dialect == ".scala" and bool(prefix) and prefix not in {"s", "f"}
+    # Single-line Scala interpolated strings (including raw"..." and custom interpolators) still
+    # honor \" at lexing time per Scala Lexical Syntax §1.3.5; only triple-quoted strings are raw.
     escaped = quote != "`" and not (
-        prefix == "r" or "@" in prefix or prefix.startswith("#") or raw_jvm_triple or raw_scala_interp
+        prefix == "r" or "@" in prefix or prefix.startswith("#") or raw_jvm_triple
     )
     literal = _Literal(
         i,
@@ -462,6 +463,7 @@ class _SourceLexer:
         "php_attributes",
         "php_code",
         "ruby_can_regex",
+        "ruby_command_call",
         "ruby_member_dot",
         "ruby_method_def",
         "ruby_paren_depth",
@@ -497,6 +499,7 @@ class _SourceLexer:
         self.php_code = language != "php"
         self.php_attributes = php_attributes
         self.ruby_can_regex = True
+        self.ruby_command_call = False
         self.ruby_method_def = False
         self.ruby_member_dot = False
         self.ruby_paren_depth = 0
@@ -642,7 +645,7 @@ class _SourceLexer:
     def _literal_close_at(self, i: int, mode: _Literal) -> int | None:
         """Return the end offset if ``mode`` closes at ``i``, or ``None`` if literal text continues."""
         text = self.text
-        if self.language == "dotnet" and len(mode.close) >= 3 and not mode.verbatim:
+        if self.language == "dotnet" and self.dialect != ".fs" and len(mode.close) >= 3 and not mode.verbatim:
             if text[i] != '"':
                 return None
             j = _run_end(text, i, '"')
@@ -789,9 +792,7 @@ class _SourceLexer:
                 return i, False
         literal, end = _open_literal(text, i, q, prefix, language, self.dialect)
         if language == "ruby":
-            self.ruby_can_regex = False
-            self.ruby_method_def = False
-            self.ruby_member_dot = False
+            self._set_ruby_operand()
         self.modes.append(literal)
         return end, True
 
@@ -816,6 +817,7 @@ class _SourceLexer:
             mode.depth += 1
             if self.language == "ruby":
                 self.ruby_can_regex = True
+                self.ruby_command_call = False
             return i + 1, False
         return i, False
 
@@ -852,8 +854,13 @@ class _SourceLexer:
 
     def _set_ruby_operand(self) -> None:
         self.ruby_can_regex = False
+        self.ruby_command_call = False
         self.ruby_method_def = False
         self.ruby_member_dot = False
+
+    def _ruby_heredoc_allowed(self, i: int) -> bool:
+        """Whether ``<<`` at ``i`` may open a Ruby heredoc (expression start or command argument)."""
+        return self.ruby_can_regex or (self.ruby_command_call and i > 0 and self.text[i - 1] in " \t")
 
     def _step_ruby_char_or_symbol(self, i: int) -> int | None:
         text, size = self.text, self.size
@@ -870,18 +877,20 @@ class _SourceLexer:
         ):
             step = 3 if text[i + 1] == "\\" and i + 2 < size else 2
             if not (step == 2 and i + 2 < size and (text[i + 2].isalnum() or text[i + 2] == "_")):
-                self.ruby_can_regex = False
+                self._set_ruby_operand()
                 return min(size, i + step)
         if ch != ":" or (i > 0 and (text[i - 1].isalnum() or text[i - 1] in "_:")):
             return None
         if text.startswith("::", i):
             self.ruby_can_regex = False
+            self.ruby_command_call = False
             self.ruby_member_dot = True
             return i + 2
         if text.startswith(":/", i):
-            self.ruby_can_regex = False
+            self._set_ruby_operand()
             return i + 2
         if i + 1 < size and text[i + 1] in {'"', "'"}:
+            self.ruby_command_call = False
             return i + 1
         if i + 1 < size and (text[i + 1].isalpha() or text[i + 1] in "_@$"):
             j = i + 2
@@ -903,6 +912,7 @@ class _SourceLexer:
         self.ruby_member_dot = False
         self.ruby_method_def = not is_member and word in _RUBY_METHOD_DEF_KEYWORDS
         self.ruby_can_regex = not is_member and word in _RUBY_REGEX_KEYWORDS
+        self.ruby_command_call = not self.ruby_can_regex and not self.ruby_method_def
         if self.ruby_can_regex or self.ruby_method_def or not self.allow_ruby_fork:
             return j
         k = j
@@ -918,12 +928,16 @@ class _SourceLexer:
     def _step_ruby_punct(self, i: int) -> int:
         text, size = self.text, self.size
         ch = text[i]
+        if ch in " \t":
+            return i + 1
         if ch == "\n":
             if self.ruby_paren_depth == 0:
                 self.ruby_can_regex = True
             self.ruby_member_dot = False
+            self.ruby_command_call = False
             return i + 1
         if ch.isspace():
+            self.ruby_command_call = False
             return i + 1
         special = self._step_ruby_char_or_symbol(i)
         if special is not None:
@@ -939,6 +953,7 @@ class _SourceLexer:
         if ch in "([{":
             self.ruby_paren_depth += 1
             self.ruby_can_regex = True
+            self.ruby_command_call = False
             self.ruby_member_dot = False
             return i + 1
         if ch in ")]}":
@@ -946,6 +961,7 @@ class _SourceLexer:
             self._set_ruby_operand()
             return i + 1
         if ch == ".":
+            self.ruby_command_call = False
             if text.startswith("...", i):
                 self.ruby_can_regex = True
                 return i + 3
@@ -956,6 +972,7 @@ class _SourceLexer:
             self.ruby_member_dot = True
             return i + 1
         self.ruby_can_regex = ch in ";,=+-*%&|^~!?<>:" and not self.ruby_method_def
+        self.ruby_command_call = False
         self.ruby_method_def = False
         self.ruby_member_dot = False
         return i + 1
@@ -972,12 +989,13 @@ class _SourceLexer:
             if end_marker is None:
                 return self._mask(i, size, False), False
             self.ruby_can_regex = True
+            self.ruby_command_call = False
             return self._mask(i, end_marker.end(), True), False
-        if text.startswith("<<", i) and self.ruby_can_regex:
+        if text.startswith("<<", i) and self._ruby_heredoc_allowed(i):
             heredoc = _RUBY_HEREDOC.match(text, i)
             if heredoc:
                 self.heredocs.append(heredoc.group(2))
-                self.ruby_can_regex = False
+                self._set_ruby_operand()
                 return heredoc.end(), False
         percent = _ruby_percent_end(text, i)
         if percent is not None:
@@ -991,7 +1009,7 @@ class _SourceLexer:
                 else (self.ruby_can_regex and not self.ruby_method_def and not text.startswith("/=", i))
             )
             if is_regex:
-                self.ruby_can_regex = False
+                self._set_ruby_operand()
                 self.modes.append(
                     _Literal(
                         i,
@@ -1005,6 +1023,7 @@ class _SourceLexer:
                 return i + 1, True
             step = 2 if text.startswith("/=", i) else 1
             self.ruby_can_regex = not self.ruby_method_def
+            self.ruby_command_call = False
             self.ruby_method_def = False
             self.ruby_member_dot = False
             return i + step, False

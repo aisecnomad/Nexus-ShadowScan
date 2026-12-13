@@ -129,7 +129,7 @@ BUILTIN_CASES: Final[tuple[tuple[str, str], ...]] = (
     (
         "builtin:scala-interpolators-and-quotes.scala",
         'object O {\n  val a = s"hi $name and ${x + 1} $$ok"\n  val b = raw"""line " end""""\n'
-        "  val c = 'a'\n  val sym = 'symbol\n}\n",
+        '  val r = raw"quoted \\"inert\\" tail"\n  val c = \'a\'\n  val sym = \'symbol\n}\n',
     ),
     (
         "builtin:csharp-raw-multi-dollar.cs",
@@ -140,7 +140,8 @@ BUILTIN_CASES: Final[tuple[tuple[str, str], ...]] = (
         "builtin:ruby-percent-regex-and-heredoc.rb",
         "class C\n  def /(other) = other\nend\nif a =~ /don't # inert/i\n  w = %w[one two]\n"
         '  q = %q{#{inert}}\n  r = %r{a/b}i\n  s = "hi #{x + 1}"\n  sym = :/\n  g = $\'\n  ch = ?a\n'
-        "  doc = <<~RUBY\n    inert text\n  RUBY\nend\n",
+        "  doc = <<~RUBY\n    inert text\n  RUBY\n"
+        "  puts <<~CMD\n    inert command heredoc\n  CMD\nend\n",
     ),
     (
         "builtin:php-template-heredoc-and-curly.php",
