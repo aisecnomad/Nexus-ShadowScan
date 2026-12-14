@@ -21,7 +21,11 @@ Counts and figures quoted in an entry are those of its date.
   pairwise shared-package versions across `requirements*.lock`,
   `.pre-commit-config.yaml` hook pins and SHA-256 hash coverage, and provides
   `python -m tools.lockfiles refresh` to regenerate compiled locks without
-  stripping their comment headers.
+  stripping their comment headers. The follow-up to #376 checks provider
+  extras and every numeric version clause. Unsupported syntax fails the
+  pre-install check. Refresh uses the reviewed CI resolver and validates the
+  staged locks together before replacing each file. The production guide
+  records the builder compatible with pip 26.3 and interruption recovery.
 - **Scorecard fuzzing check and `codespell`.** `tools/fuzz/harness.py` now uses
   a direct `import atheris` inside `run()` (guarded by `if not TYPE_CHECKING` so
   `pyproject.toml` carries no reference to the Linux-only fuzzing engine) so

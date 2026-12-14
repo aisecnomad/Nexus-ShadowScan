@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -133,28 +134,96 @@ def test_detects_build_pin_floor_hash_pairwise_unreviewed_and_precommit_drift(tm
 
 def test_refresh_preserves_lockfile_headers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _write_minimal_repo(tmp_path)
-    # Drift filelock in constraints so refresh --lock ci heals it.
-    (tmp_path / "requirements-ci-constraints.txt").write_text(
-        "# Constraints header\nfilelock==4.4.0\nmypy==2.4.1\npytest==9.2.0\nruff==0.17.6\n",
-        encoding="utf-8",
-    )
-
+    target = tmp_path / "requirements.lock"
+    expected = target.read_text()
+    target.write_text(expected.replace("click==8.5.0", "click==8.4.0"))
     monkeypatch.setattr(lockfiles.shutil, "which", lambda tool: f"/usr/bin/{tool}")
 
     def fake_run(cmd: list[str], **kwargs: Any) -> None:
         out_idx = cmd.index("--output-file") + 1
         out_file = Path(cmd[out_idx])
-        out_file.write_text(
-            f"# tool banner to strip\nclick==8.5.0 \\\n    --hash=sha256:{_SHA}\n"
-            f"filelock==4.4.0 \\\n    --hash=sha256:{_SHA}\n"
-            f"mypy==2.4.1 \\\n    --hash=sha256:{_SHA}\n"
-            f"pytest==9.2.0 \\\n    --hash=sha256:{_SHA}\n"
-            f"ruff==0.17.6 \\\n    --hash=sha256:{_SHA}\n",
-            encoding="utf-8",
-        )
+        assert out_file.read_text() == target.read_text()
+        out_file.write_text(expected.replace("# Runtime header", "# tool banner to strip"))
 
     monkeypatch.setattr(lockfiles.subprocess, "run", fake_run)
-    assert lockfiles.main(["refresh", "--lock", "ci", "--root", str(tmp_path)]) == 0
-    refreshed = (tmp_path / "requirements-ci.lock").read_text(encoding="utf-8")
-    assert refreshed.startswith("# CI header\nclick==8.5.0")
+    assert lockfiles.main(["refresh", "--lock", "runtime", "--root", str(tmp_path)]) == 0
+    refreshed = target.read_text()
+    assert refreshed == expected
     assert "# tool banner to strip" not in refreshed
+
+
+@pytest.mark.parametrize("spec", [">=8,!=8.5.0,<9", ">8.5.0", "<=8.4", "~=8.6.0"])
+def test_check_cannot_ignore_an_excluded_version(tmp_path: Path, spec: str) -> None:
+    _write_minimal_repo(tmp_path)
+    project = tmp_path / "pyproject.toml"
+    project.write_text(project.read_text().replace("click>=8.5.0,<9", "click" + spec))
+    assert lockfiles.main(["check", "--root", str(tmp_path)]) == 1
+
+
+def test_check_accounts_for_provider_specific_extras(tmp_path: Path) -> None:
+    _write_minimal_repo(tmp_path)
+    project = tmp_path / "pyproject.toml"
+    project.write_text(project.read_text() + 'aws = ["boto3>=1.44,<2"]\n')
+    assert any("boto3" in error for error in lockfiles.check_lockfiles(tmp_path))
+
+
+def test_check_includes_shared_pins_in_new_locks(tmp_path: Path) -> None:
+    _write_minimal_repo(tmp_path)
+    (tmp_path / "requirements-extra.lock").write_text(f"click==8.4.0 --hash=sha256:{_SHA}\n")
+    assert any("shared pin mismatch for click" in error for error in lockfiles.check_lockfiles(tmp_path))
+
+
+def test_failed_refresh_keeps_all_original_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_minimal_repo(tmp_path)
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+
+    def invalid_refresh(root: Path) -> None:
+        (root / "requirements.lock").write_text("click==8.5.0\n")
+
+    monkeypatch.setattr(lockfiles, "_refresh_runtime", invalid_refresh)
+    assert lockfiles.main(["refresh", "--lock", "runtime", "--root", str(tmp_path)]) != 0
+    assert before == {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+
+
+def test_ci_refresh_heals_drift_with_reviewed_resolver(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name in ("pyproject.toml", "requirements-ci-constraints.txt", ".pre-commit-config.yaml"):
+        shutil.copyfile(lockfiles.ROOT / name, tmp_path / name)
+    for path in lockfiles.ROOT.glob("requirements*.lock"):
+        shutil.copyfile(path, tmp_path / path.name)
+
+    lock = tmp_path / "requirements-ci.lock"
+    expected = lock.read_text()
+    version = expected.split("Generated universally with uv ")[1].split()[0]
+    lock.write_text(expected.replace("filelock==", "filelock==0.", 1))
+    before = lock.read_bytes()
+
+    def resolve(cmd: list[str], **kwargs: Any) -> str:
+        if cmd == ["uv", "--version"]:
+            return "uv " + version
+        assert {"--no-build", "--no-config", "--generate-hashes", "--universal"} <= set(cmd)
+        return expected
+
+    args = ["refresh", "--lock", "ci", "--root", str(tmp_path)]
+    monkeypatch.setattr(lockfiles.subprocess, "check_output", lambda *a, **kw: "uv 0.0.0")
+    assert lockfiles.main(args) == 2
+    assert lock.read_bytes() == before
+    monkeypatch.setattr(lockfiles.subprocess, "check_output", resolve)
+    assert lockfiles.main(args) == 0
+    assert lock.read_text() == expected
+
+
+@pytest.mark.parametrize("entry", ["unexpected>=1", "skipped==1 --hash=sha256:short"])
+def test_noncomment_lock_rows_need_exact_pins_and_hashes(tmp_path: Path, entry: str) -> None:
+    _write_minimal_repo(tmp_path)
+    with (tmp_path / "requirements.lock").open("a") as stream:
+        stream.write(entry + "\n")
+    assert lockfiles.check_lockfiles(tmp_path)
+
+
+def test_missing_hook_metadata_cannot_silently_disable_parity(tmp_path: Path) -> None:
+    _write_minimal_repo(tmp_path)
+    hooks = tmp_path / ".pre-commit-config.yaml"
+    hooks.write_text(hooks.read_text().replace("# v0.17.6", ""))
+    assert any("ruff-pre-commit" in error for error in lockfiles.check_lockfiles(tmp_path))
