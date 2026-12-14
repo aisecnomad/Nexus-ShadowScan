@@ -16,10 +16,10 @@ colorama==0.4.6 ; sys_platform == "win32"
 coverage==7.18.0
 cyclonedx-python-lib==11.14.0
 defusedxml==0.7.1
-distlib==0.4.4
+distlib==0.4.5
 execnet==2.1.2
-filelock==4.4.2
-hypothesis==6.170.37
+filelock==4.5.0
+hypothesis==6.170.44
 identify==2.6.20
 iniconfig==2.3.1
 jsonschema-specifications==2025.9.1
@@ -34,7 +34,7 @@ packageurl-python==0.17.6
 packaging==26.4
 pathspec==1.1.1
 pip-requirements-parser==32.0.1
-pip==26.3
+pip==26.3.1
 pip_api==0.0.35
 pip_audit==2.10.1
 platformdirs==4.14.10
@@ -55,4 +55,4 @@ tomli==2.5.0
 tomli_w==1.2.0
 types-PyYAML==6.0.12.20261206
 types-requests==2.33.0.20261030
-virtualenv==21.17.2
+virtualenv==21.17.3
