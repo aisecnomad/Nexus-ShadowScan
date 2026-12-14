@@ -1,8 +1,8 @@
 """Deterministic hash-lock parity verification and header-preserving refresh CLI.
 
-Validates that ``pyproject.toml``, ``requirements-ci-constraints.txt``, ``.pre-commit-config.yaml``,
-and the hash-locked ``requirements*.lock`` files agree on exact versions, dependency bounds, and
-SHA-256 artifact digests, and provides a single command to regenerate ``requirements.lock``,
+Checks shared pins, numeric direct requirements, hook versions and SHA-256 hash coverage.
+The installer verifies the downloaded artifact bytes against the recorded digests.
+Refresh stages and validates the compiled locks before replacing ``requirements.lock``,
 ``requirements-ci.lock``, and ``requirements-docs.lock`` without stripping their reviewed headers.
 
 Usage:
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import itertools
+import operator
 import re
 import shutil
 import subprocess
@@ -24,6 +25,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final
+
+from tools import refresh_ci_lock
 
 ROOT: Final = Path(__file__).resolve().parents[1]
 
@@ -38,7 +41,16 @@ _PIN_RE: Final = re.compile(r"^([A-Za-z0-9_.-]+)==([^\s;\\]+)")
 _CONSTRAINT_RE: Final = re.compile(r"^([A-Za-z0-9_.-]+)==([^\s;]+)(?:\s*;.*)?$")
 _HASH_RE: Final = re.compile(r"--hash=sha256:[0-9a-f]{64}\b")
 _REQ_SPLIT_RE: Final = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?\s*(.*)$")
-_BOUND_RE: Final = re.compile(r"(>=|==|<)\s*([0-9][0-9A-Za-z.]*)")
+_RELEASE_RE: Final = re.compile(r"[0-9]+(?:\.[0-9]+)*")
+_BOUND_RE: Final = re.compile(r"(>=|<=|==|!=|<|>)\s*([0-9]+(?:\.[0-9]+)*)")
+_BOUNDS: Final = {
+    "==": operator.eq,
+    "!=": operator.ne,
+    ">=": operator.ge,
+    "<=": operator.le,
+    ">": operator.gt,
+    "<": operator.lt,
+}
 _PRECOMMIT_REPO_RE: Final = re.compile(
     r"^  - repo: https://github\.com/[^/]+/(?P<name>[\w-]+)\n"
     r"    rev: (?P<sha>[0-9a-f]{40}) # v(?P<version>\S+)$",
@@ -70,17 +82,21 @@ def _version_key(version: str) -> tuple[int, ...]:
 def _version_satisfies(locked_version: str, specifiers: str) -> bool:
     if not specifiers:
         return True
+    # This pre-install check has only the standard library. Reject syntax outside
+    # the project's numeric release subset instead of dropping unknown clauses.
+    if not _RELEASE_RE.fullmatch(locked_version):
+        return False
     actual = _version_key(locked_version)
-    for op, target_str in _BOUND_RE.findall(specifiers):
+    for clause in specifiers.split(","):
+        match = _BOUND_RE.fullmatch(clause.strip())
+        if not match:
+            return False
+        op, target_str = match.groups()
         target = _version_key(target_str)
         width = max(len(actual), len(target))
         lhs = actual + (0,) * (width - len(actual))
         rhs = target + (0,) * (width - len(target))
-        if op == "==" and lhs != rhs:
-            return False
-        if op == ">=" and lhs < rhs:
-            return False
-        if op == "<" and not (lhs < rhs):
+        if not _BOUNDS[op](lhs, rhs):
             return False
     return True
 
@@ -95,6 +111,8 @@ def parse_lockfile(path: Path) -> dict[str, LockEntry]:
         line = lines[idx]
         match = _PIN_RE.match(line)
         if match is None:
+            if line.strip() and not line.lstrip().startswith("#"):
+                raise ValueError(f"{path.name}:{idx + 1}: expected an exact pin with SHA-256 hashes")
             idx += 1
             continue
         raw_name, version = match.group(1), match.group(2)
@@ -105,6 +123,10 @@ def parse_lockfile(path: Path) -> dict[str, LockEntry]:
         block = "\n".join(block_lines)
         norm = normalize_package_name(raw_name)
         digest_count = len(_HASH_RE.findall(block))
+        if not digest_count:
+            raise ValueError(f"{path.name}: missing --hash=sha256 digests for {norm}")
+        if digest_count != block.count("--hash"):
+            raise ValueError(f"{path.name}: malformed hash for {norm}")
         prev = entries.get(norm)
         if prev is not None and prev.version != version:
             raise ValueError(
@@ -126,8 +148,9 @@ def parse_constraints(path: Path) -> dict[str, str]:
         if not stripped or stripped.startswith("#"):
             continue
         match = _CONSTRAINT_RE.match(stripped)
-        if match is not None:
-            constraints[normalize_package_name(match.group(1))] = match.group(2)
+        if match is None or normalize_package_name(match.group(1)) in constraints:
+            raise ValueError(f"{path.name}: expected unique exact pins")
+        constraints[normalize_package_name(match.group(1))] = match.group(2)
     return constraints
 
 
@@ -142,26 +165,6 @@ def extract_header(path: Path) -> str:
     while header_lines and not header_lines[-1].strip():
         header_lines.pop()
     return ("\n".join(header_lines) + "\n") if header_lines else ""
-
-
-def _check_hash_coverage(root: Path) -> list[str]:
-    errors: list[str] = []
-    lock_paths = sorted(root.glob("requirements*.lock"))
-    if not lock_paths:
-        return ["no requirements*.lock files found"]
-    for lock_path in lock_paths:
-        try:
-            entries = parse_lockfile(lock_path)
-        except ValueError as exc:
-            errors.append(str(exc))
-            continue
-        if not entries:
-            errors.append(f"{lock_path.name}: contains no locked package==version entries")
-            continue
-        missing = sorted(name for name, entry in entries.items() if entry.hashes < 1)
-        if missing:
-            errors.append(f"{lock_path.name}: missing --hash=sha256 digests for {missing}")
-    return errors
 
 
 def _check_build_and_constraints(
@@ -215,17 +218,20 @@ def _check_direct_requirements(
     project = pyproject.get("project", {})
     core_deps: list[str] = list(project.get("dependencies", []))
     optional: dict[str, list[str]] = project.get("optional-dependencies", {})
+    runtime_deps = core_deps.copy()
+    for group in ("cloud", "aws", "gcp", "azure", "oci"):
+        runtime_deps.extend(optional.get(group, []))
     targets: tuple[tuple[str, str, list[str]], ...] = (
-        ("requirements.lock", "runtime", core_deps + list(optional.get("cloud", []))),
+        ("requirements.lock", "runtime", runtime_deps),
         ("requirements-ci.lock", "ci", core_deps + list(optional.get("dev", []))),
         ("requirements-docs.lock", "docs", list(optional.get("docs", []))),
     )
     for lock_name, refresh_key, reqs in targets:
         locked = locks[lock_name]
         for req in reqs:
-            head = req.split(";", 1)[0].strip()
-            match = _REQ_SPLIT_RE.match(head)
+            match = _REQ_SPLIT_RE.fullmatch(req.strip())
             if match is None:
+                errors.append(f"pyproject.toml: unsupported direct requirement {req!r}")
                 continue
             norm = normalize_package_name(match.group(1))
             spec = match.group(2).strip()
@@ -238,6 +244,7 @@ def _check_direct_requirements(
             elif not _version_satisfies(entry.version, spec):
                 errors.append(
                     f"{lock_name}: {norm}=={entry.version} violates pyproject.toml specifier {req!r} "
+                    "or uses unsupported syntax "
                     f"(remediate: python -m tools.lockfiles refresh --lock {refresh_key})"
                 )
     return errors
@@ -249,7 +256,7 @@ def _check_pairwise_and_precommit(
     locks: dict[str, dict[str, LockEntry]],
 ) -> list[str]:
     errors: list[str] = []
-    for left, right in itertools.combinations(COMBINED_LOCKS, 2):
+    for left, right in itertools.combinations(sorted(locks), 2):
         left_map, right_map = locks[left], locks[right]
         for pkg in sorted(left_map.keys() & right_map.keys()):
             if left_map[pkg].version != right_map[pkg].version:
@@ -259,16 +266,17 @@ def _check_pairwise_and_precommit(
                 )
     precommit_path = root / ".pre-commit-config.yaml"
     if not precommit_path.is_file():
-        return errors
+        return [*errors, "missing .pre-commit-config.yaml"]
     precommit_text = precommit_path.read_text(encoding="utf-8")
     hook_versions = {m.group("name"): m.group("version") for m in _PRECOMMIT_REPO_RE.finditer(precommit_text)}
     for hook_repo, pkg_key in (("ruff-pre-commit", "ruff"), ("mirrors-mypy", "mypy")):
-        if hook_repo in hook_versions and pkg_key in constraints:
-            if hook_versions[hook_repo] != constraints[pkg_key]:
-                errors.append(
-                    f".pre-commit-config.yaml: {hook_repo} version v{hook_versions[hook_repo]} "
-                    f"differs from requirements-ci-constraints.txt {pkg_key}=={constraints[pkg_key]}"
-                )
+        if hook_repo not in hook_versions or pkg_key not in constraints:
+            errors.append(f"missing or malformed hook or constraint for {hook_repo}")
+        elif hook_versions[hook_repo] != constraints[pkg_key]:
+            errors.append(
+                f".pre-commit-config.yaml: {hook_repo} version v{hook_versions[hook_repo]} "
+                f"differs from requirements-ci-constraints.txt {pkg_key}=={constraints[pkg_key]}"
+            )
     combined_versions = {
         pkg: entry.version
         for lock_name in ("requirements.lock", "requirements-ci.lock")
@@ -291,13 +299,15 @@ def check_lockfiles(root: Path = ROOT) -> list[str]:
     if missing_files:
         return [f"missing required dependency files: {missing_files}"]
 
-    errors = _check_hash_coverage(root)
-    if errors:
-        return errors
-
-    pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
-    constraints = parse_constraints(root / "requirements-ci-constraints.txt")
-    locks = {name: parse_lockfile(root / name) for name in COMBINED_LOCKS}
+    try:
+        pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+        constraints = parse_constraints(root / "requirements-ci-constraints.txt")
+        locks = {path.name: parse_lockfile(path) for path in sorted(root.glob("requirements*.lock"))}
+    except (OSError, ValueError) as exc:
+        return [str(exc)]
+    errors = [
+        f"{name}: contains no locked package==version entries" for name, rows in locks.items() if not rows
+    ]
     errors.extend(_check_build_and_constraints(pyproject, constraints, locks))
     errors.extend(_check_direct_requirements(pyproject, locks))
     errors.extend(_check_pairwise_and_precommit(root, constraints, locks))
@@ -314,12 +324,15 @@ def _write_with_header(target: Path, header: str, compiled_body: str) -> None:
 
 def _refresh_runtime(root: Path) -> None:
     if shutil.which("pip-compile") is None:
-        raise RuntimeError("pip-compile is not on PATH; install pip-tools==7.5.3 in a builder venv")
+        raise RuntimeError("pip-compile is not on PATH; install pip-tools==7.7.0 in a builder venv")
     target = root / "requirements.lock"
     header = extract_header(target)
     with tempfile.NamedTemporaryFile(mode="w+", suffix=".lock", delete=False) as tmp:
         tmp_path = Path(tmp.name)
     try:
+        # pip-compile uses its prior output as constraints. An empty output
+        # file would implicitly upgrade every dependency on a routine refresh.
+        shutil.copyfile(target, tmp_path)
         subprocess.run(
             [
                 "pip-compile",
@@ -343,47 +356,9 @@ def _refresh_runtime(root: Path) -> None:
         tmp_path.unlink(missing_ok=True)
 
 
-def _refresh_ci(root: Path) -> None:
-    if shutil.which("uv") is None:
-        raise RuntimeError("uv is not on PATH; install uv in a builder venv before refreshing CI lock")
-    target = root / "requirements-ci.lock"
-    header = extract_header(target)
-    with tempfile.NamedTemporaryFile(mode="w+", suffix=".lock", delete=False) as tmp:
-        tmp_path = Path(tmp.name)
-    try:
-        subprocess.run(
-            [
-                "uv",
-                "pip",
-                "compile",
-                str(root / "pyproject.toml"),
-                "--extra",
-                "dev",
-                "--universal",
-                "--generate-hashes",
-                "--no-emit-index-url",
-                "--no-annotate",
-                "--no-header",
-                "--constraint",
-                str(root / "requirements-ci-constraints.txt"),
-                "--constraint",
-                str(root / "requirements.lock"),
-                "--constraint",
-                str(root / "requirements-build.lock"),
-                "--output-file",
-                str(tmp_path),
-            ],
-            cwd=root,
-            check=True,
-        )
-        _write_with_header(target, header, tmp_path.read_text(encoding="utf-8"))
-    finally:
-        tmp_path.unlink(missing_ok=True)
-
-
 def _refresh_docs(root: Path) -> None:
     if shutil.which("pip-compile") is None:
-        raise RuntimeError("pip-compile is not on PATH; install pip-tools==7.5.3 in a builder venv")
+        raise RuntimeError("pip-compile is not on PATH; install pip-tools==7.7.0 in a builder venv")
     target = root / "requirements-docs.lock"
     header = extract_header(target)
     pyproject = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
@@ -411,6 +386,7 @@ def _refresh_docs(root: Path) -> None:
     with tempfile.TemporaryDirectory() as tmp_dir:
         docs_in = Path(tmp_dir) / "requirements-docs.in"
         out_path = Path(tmp_dir) / "requirements-docs.lock"
+        shutil.copyfile(target, out_path)
         docs_in.write_text("\n".join(pinned_lines) + "\n", encoding="utf-8")
         subprocess.run(
             [
@@ -439,12 +415,31 @@ def _refresh_docs(root: Path) -> None:
 
 def refresh_lockfiles(which: str, root: Path = ROOT) -> None:
     """Refresh one or all compiled lockfiles in dependency order while preserving headers."""
-    if which in {"runtime", "all"}:
-        _refresh_runtime(root)
-    if which in {"ci", "all"}:
-        _refresh_ci(root)
-    if which in {"docs", "all"}:
-        _refresh_docs(root)
+    root = root.resolve()
+    inputs = ("pyproject.toml", "requirements-ci-constraints.txt", ".pre-commit-config.yaml")
+    names = (*inputs, *(path.name for path in sorted(root.glob("requirements*.lock"))))
+    # Resolve against private copies. A failed compiler or parity check leaves
+    # the input files untouched, including on the second or third step of "all".
+    with tempfile.TemporaryDirectory(dir=root) as directory:
+        staged = Path(directory)
+        for name in names:
+            if (root / name).is_symlink():
+                raise ValueError(f"refusing to refresh a symlink: {name}")
+            shutil.copy2(root / name, staged / name)
+        if which in {"runtime", "all"}:
+            _refresh_runtime(staged)
+        if which in {"ci", "all"}:
+            # Reuse the existing reviewed resolver, hash, marker and hook checks.
+            refresh_ci_lock.refresh(staged, write=True)
+        if which in {"docs", "all"}:
+            _refresh_docs(staged)
+        errors = check_lockfiles(staged)
+        if errors:
+            raise ValueError("\n".join(errors))
+        for name in (*COMBINED_LOCKS, ".pre-commit-config.yaml"):
+            source, target = staged / name, root / name
+            if source.read_bytes() != target.read_bytes():
+                source.replace(target)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -471,7 +466,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if command == "refresh":
         try:
             refresh_lockfiles(args.lock, root=root)
-        except (RuntimeError, subprocess.CalledProcessError) as exc:
+        except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
             print(f"lockfiles refresh failed: {exc}", file=sys.stderr)
             return 2
 
