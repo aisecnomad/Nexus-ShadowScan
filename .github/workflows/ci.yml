@@ -179,7 +179,7 @@ jobs:
         run: |
           # Fail if a locked package cannot be checked, even when an installed
           # environment audit permits an intentionally skipped editable package.
-          for lock in requirements.lock requirements-build.lock requirements-ci.lock requirements-docs.lock requirements-fuzz.lock; do
+          for lock in requirements.lock requirements-build.lock requirements-ci.lock requirements-docs.lock requirements-fuzz.lock requirements-oracle.lock; do
             pip-audit --require-hashes --strict --progress-spinner off \
               --disable-pip -r "$lock"
           done
@@ -518,10 +518,33 @@ jobs:
           # pin moves past the companion's fix (docs/operations/ci.md).
           python -m pytest -q -n auto --dist worksteal --capture=sys
 
+  lexer-oracle:
+    # ADR-004 Option C: compare hand-written non-Python lexers against the
+    # hash-locked tree-sitter reference grammars without adding native
+    # extensions to the shipped runtime or container image.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install hash-locked scanner, test tools and tree-sitter oracle grammars
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: \
+            -r requirements.lock -r requirements-ci.lock -r requirements-build.lock -r requirements-oracle.lock
+          python -m pip install --no-deps --no-build-isolation -e .
+      - name: Run differential lexer oracle against tree-sitter grammars
+        run: |
+          python -m tools.lexer_oracle --require-tree-sitter
+          python -m pytest -q tests/test_lexer_oracle.py
+
   gate:
     name: CI gate
     if: always()
-    needs: [dco, docs, test-macos, test, container-security, benchmark-tests]
+    needs: [dco, docs, test-macos, test, container-security, benchmark-tests, lexer-oracle]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
@@ -535,6 +558,7 @@ jobs:
           DCO_RESULT: ${{ needs.dco.result }}
           CONTAINER_RESULT: ${{ needs.container-security.result }}
           BENCHMARK_RESULT: ${{ needs.benchmark-tests.result }}
+          ORACLE_RESULT: ${{ needs.lexer-oracle.result }}
         run: |
           python - <<'PY'
           import os
@@ -546,6 +570,7 @@ jobs:
               'TEST_RESULT': 'success',
               'CONTAINER_RESULT': 'success',
               'BENCHMARK_RESULT': 'success',
+              'ORACLE_RESULT': 'success',
           }
           if event == 'pull_request':
               expected['DCO_RESULT'] = 'success'

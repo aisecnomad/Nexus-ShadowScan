@@ -8,6 +8,22 @@ explain operator migrations. Earlier per-change entries are preserved in the
 
 ## Unreleased
 
+- Polyglot-lexing hardening and `ADR-004` differential oracle. `ADR-004`
+  (`docs/adrs/004-source-parsing-strategy.md`) is accepted under Option C with
+  `tools/lexer_oracle.py` (`make lexer-oracle`) and `requirements-oracle.lock`
+  (`tree-sitter` differential lexing across nine reference grammars without
+  adding native runtime extensions). Required oracle runs reject zero
+  comparisons and diagnostics omit source excerpts. Single-dollar F# triple
+  strings preserve doubled-brace escapes. `connectors/code/source_ranges.py` splits
+  below the 2,000-line ceiling into `source_ranges.py` and `source_lexer.py`
+  (dropping `_legacy_fstring_ranges`, `_JavaScriptLexer._code` and
+  `_SourceLexer._code` to or below cyclomatic complexity 15 and scanning plain
+  JavaScript regex bodies via `_JS_REGEX_SPECIAL`), and gains C# 11+ multi-quote
+  and multi-dollar raw string interpolation, Scala string interpolators and
+  single-quote disambiguation, Ruby percent/regex/character literals with
+  fail-closed slash disambiguation, PHP curly string interpolation and leading
+  `#!` hashbang handling across JavaScript, TypeScript, Rust, C#, Scala, Kotlin,
+  Swift and Dart.
 - `tools/lockfiles.py` (`make lockfiles`, also wired pre-install into CI) adds
   cross-lock version, specifier, pre-commit hook and SHA-256 digest parity
   verification alongside header-preserving `refresh`, `tools/fuzz/harness.py`
