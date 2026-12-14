@@ -56,7 +56,11 @@ Counts and figures quoted in an entry are those of its date.
   run over the evaluation corpora and `tests/fixtures/`, the oracle caught the
   missing JavaScript/TypeScript `#!` hashbang handling across four real-world
   `.ts` files; all bundled polyglot samples now compare with zero skips and zero
-  discrepancies.
+  discrepancies. Required runs must compare every checked bundled sample
+  or at least one file for explicit paths. Diagnostics report locations and
+  classifications without source excerpts. The weekly audit includes the
+  grammar lock. Regression tests cover escaped braces in single-dollar F#
+  triple strings and a terminal Ruby command regex alongside division.
 
 ### Pre-install lockfile parity gate, Scorecard fuzzing detection and `codespell` hygiene (December 13)
 

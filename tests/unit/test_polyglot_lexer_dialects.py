@@ -318,3 +318,28 @@ def test_ruby_command_argument_heredocs_are_masked_without_breaking_shift_operat
     assert _is_masked(source, spans, "FakeTwo.new")
     assert _is_unmasked(source, spans, "LiveInDef.new")
     assert _is_unmasked(source, spans, "LiveAfter.new")
+
+
+def test_fsharp_single_dollar_triple_preserves_escaped_braces() -> None:
+    source = 'let message = $"""Braces: {{}} and {{literal}} and {Compute()}"""\nlet live = Next()\n'
+    spans, incomplete = noncode_ranges(source, "dotnet", ".fs")
+    assert not incomplete
+    assert _is_masked(source, spans, "literal")
+    assert _is_unmasked(source, spans, "Compute()")
+    assert _is_unmasked(source, spans, "Next()")
+
+
+def test_fsharp_extended_triple_uses_dollar_width() -> None:
+    source = 'let message = $$"""Literal {a} and {{Compute()}}"""\n'
+    spans, incomplete = noncode_ranges(source, "dotnet", ".fs")
+    assert not incomplete
+    assert _is_masked(source, spans, "{a}")
+    assert _is_unmasked(source, spans, "Compute()")
+
+
+def test_ruby_final_command_regex_does_not_change_division() -> None:
+    source = "result = value /unit/scale\nputs /hello/\n"
+    spans, incomplete = noncode_ranges(source, "ruby", ".rb")
+    assert not incomplete
+    assert _is_unmasked(source, spans, "value /unit/scale")
+    assert _is_masked(source, spans, "hello")

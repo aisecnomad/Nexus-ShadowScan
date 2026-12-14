@@ -12,7 +12,9 @@ explain operator migrations. Earlier per-change entries are preserved in the
   (`docs/adrs/004-source-parsing-strategy.md`) is accepted under Option C with
   `tools/lexer_oracle.py` (`make lexer-oracle`) and `requirements-oracle.lock`
   (`tree-sitter` differential lexing across nine reference grammars without
-  adding native runtime extensions). `connectors/code/source_ranges.py` splits
+  adding native runtime extensions). Required oracle runs reject zero
+  comparisons and diagnostics omit source excerpts. Single-dollar F# triple
+  strings preserve doubled-brace escapes. `connectors/code/source_ranges.py` splits
   below the 2,000-line ceiling into `source_ranges.py` and `source_lexer.py`
   (dropping `_legacy_fstring_ranges`, `_JavaScriptLexer._code` and
   `_SourceLexer._code` to or below cyclomatic complexity 15 and scanning plain

@@ -95,6 +95,7 @@ _RUBY_REGEX_KEYWORDS = frozenset(
 )
 _RUBY_METHOD_DEF_KEYWORDS = frozenset({"alias", "def", "undef"})
 _RUBY_SPECIAL_GLOBALS = frozenset({"'", '"', "`", "/", "#", "$", "?"})
+_RUBY_TRAILING_SPACE = re.compile(r"\s*+\Z")
 _RUBY_AMBIGUOUS_SLASH_OPENER = re.compile(r"['\"`#%<]")
 # Languages whose string literals can carry a prefix (see ``_literal_prefix``).
 _PREFIXED_LITERALS = frozenset({"dotnet", "dart", "rust", "swift"})
@@ -388,7 +389,9 @@ def _open_literal(
                 escaped=False,
                 interpolation="{" if dollars else "",
                 multiline=True,
-                raw_dollars=dollars,
+                # F# FS-1132 preserves doubled-brace escapes with a single dollar.
+                # Only extended F# forms use the C# raw brace rules.
+                raw_dollars=0 if dialect == ".fs" and dollars == 1 else dollars,
             ),
             q_end,
         )
@@ -923,9 +926,14 @@ class _SourceLexer:
             k += 1
         if k > j and k + 1 < size and text[k] == "/" and not text[k + 1].isspace() and text[k + 1] != "=":
             cand_end = _ruby_line_regex_end(text, k)
-            if cand_end is not None and _RUBY_AMBIGUOUS_SLASH_OPENER.search(text, k + 1, cand_end - 1):
-                if self._resolve_ambiguous_ruby_slash(k):
-                    return size
+            if cand_end is not None:
+                # A final bare slash cannot divide without a right operand. A following
+                # identifier might be an operand, even if it spells valid regex flags.
+                if text[cand_end - 1] == "/" and _RUBY_TRAILING_SPACE.match(text, cand_end):
+                    self.ruby_can_regex = True
+                elif _RUBY_AMBIGUOUS_SLASH_OPENER.search(text, k + 1, cand_end - 1):
+                    if self._resolve_ambiguous_ruby_slash(k):
+                        return size
         return j
 
     def _step_ruby_punct(self, i: int) -> int:

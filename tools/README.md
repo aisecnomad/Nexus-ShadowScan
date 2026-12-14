@@ -34,7 +34,7 @@ leaves out.
 | Package | What it does | Run it with |
 |---|---|---|
 | [`fuzz/`](fuzz/) | Atheris targets for the redaction and source-lexing code, the seed corpora they start from (built in code, so no credential-shaped file is stored) and the checks that Hypothesis tests in the ordinary suite share | `make fuzz`, or `python -m tools.fuzz TARGET`; needs [`requirements-fuzz.lock`](../requirements-fuzz.lock) |
-| [`lexer_oracle.py`](lexer_oracle.py) | Differential lexer oracle ([ADR-004](../docs/adrs/004-source-parsing-strategy.md) Option C) comparing `noncode_ranges` against nine `tree-sitter` reference grammars across the evaluation corpora, fixtures and built-in dialect samples | `make lexer-oracle`; needs [`requirements-oracle.lock`](../requirements-oracle.lock) |
+| [`lexer_oracle.py`](lexer_oracle.py) | Differential lexer oracle ([ADR-004](../docs/adrs/004-source-parsing-strategy.md) Option C) comparing `noncode_ranges` against nine `tree-sitter` reference grammars across the evaluation corpora, fixtures and built-in dialect samples. Required runs fail on skipped bundled comparisons or zero comparisons for custom paths. JSON and text diagnostics omit source excerpts. | `make lexer-oracle` needs [`requirements-oracle.lock`](../requirements-oracle.lock) |
 
 ## Benchmarks
 
