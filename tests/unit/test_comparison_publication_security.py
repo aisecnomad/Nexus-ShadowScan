@@ -350,3 +350,35 @@ def test_comparison_and_drift_counts_reject_explicit_null_risk_factors():
     clean_after["findings"][0]["risk"].pop("factors", None)
     assert compare_reports(clean_before, clean_after)["comparable"] is True
     assert drift_counts(clean_before, clean_after)["comparable"] is True
+
+
+def test_digest_loader_validates_every_finding_without_retaining_comparison_state(tmp_path, monkeypatch):
+    import weakref
+
+    from shadowscan import comparison
+
+    original = comparison._substantive_state
+    references = []
+
+    class State(dict):
+        pass
+
+    def track_state(finding):
+        # The previous iteration may still own its last result while this call runs.
+        if len(references) >= 2:
+            assert references[-2]() is None
+        state = State(original(finding))
+        references.append(weakref.ref(state))
+        return state
+
+    monkeypatch.setattr(comparison, "_substantive_state", track_state)
+    report = _report("one", "two", "three")
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    loaded, _ = comparison.load_report_with_digest(path)
+    assert loaded == report
+    assert len(references) == 3
+    report["findings"][-1]["permissions"] = None
+    path.write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(ValueError, match="attributes"):
+        comparison.load_report_with_digest(path)

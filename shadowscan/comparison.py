@@ -685,14 +685,14 @@ def _scope_digest(report: dict[str, Any]) -> str | None:
     return digest if isinstance(digest, str) and _DIGEST.fullmatch(digest) else None
 
 
-def _findings_with_states(
-    report: dict[str, Any],
-) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+def _findings(
+    report: dict[str, Any], *, states: dict[str, dict[str, Any]] | None = None
+) -> dict[str, dict[str, Any]]:
+    """Validate every record. Retain derived state only when a comparison will use it."""
     records = report.get("findings")
     if not isinstance(records, list):
         raise ValueError("report findings must be an array")
     result: dict[str, dict[str, Any]] = {}
-    states: dict[str, dict[str, Any]] = {}
     for record in records:
         if not isinstance(record, dict) or not isinstance(record.get("id"), str) or not record["id"]:
             raise ValueError("each finding must have an id")
@@ -712,13 +712,18 @@ def _findings_with_states(
             raise ValueError("report has duplicate finding ids")
         # Validate new and missing observations as well as shared identities.
         # Malformed records must never be represented as successfully resolved.
-        states[identifier] = _substantive_state(record)
+        state = _substantive_state(record)
+        if states is not None:
+            states[identifier] = state
         result[identifier] = record
-    return result, states
+    return result
 
 
-def _findings(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    return _findings_with_states(report)[0]
+def _findings_with_states(
+    report: dict[str, Any],
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    states: dict[str, dict[str, Any]] = {}
+    return _findings(report, states=states), states
 
 
 _AUTONOMY_STATE_KEYS: tuple[tuple[str, str], ...] = tuple(

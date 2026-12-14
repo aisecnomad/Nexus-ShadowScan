@@ -67,7 +67,9 @@ Counts and figures quoted in an entry are those of its date.
   (`dict(pairs)` length check before building the duplicate-key diagnostic), and
   `comparison.py` (`_nests_deeper_than` empty-container skip, `_substantive_state`
   empty-list checks and `_findings_with_states` single-pass reuse across
-  `compare_reports` and `drift_counts`).
+  `compare_reports` and `drift_counts`). Report loading still validates each
+  record and discards its intermediate state. Workflow analysis checks the
+  node limit before traversing a named provider's list.
 
 ### Polyglot lexer hardening and ADR-004 Option C `tree-sitter` differential oracle (December 13)
 

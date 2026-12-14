@@ -438,10 +438,12 @@ def analyze_workflow_graph(data: dict[str, Any], *, provider: str | None = None)
         result.issues.append(reason)
         return result
 
-    if not isinstance(nodes, list) or any(not isinstance(node, dict) for node in nodes):
+    if not isinstance(nodes, list):
         return invalid("workflow graph has invalid nodes")
     if len(nodes) > MAX_GRAPH_NODES:
         return invalid("workflow graph exceeds node budget")
+    if any(not isinstance(node, dict) for node in nodes):
+        return invalid("workflow graph has invalid nodes")
     metadata["node_count"] = len(nodes)
     if connections is _ADJACENCY_ABSENT:
         metadata["limitations"].append("Adjacency was not supplied; reachability is unknown.")

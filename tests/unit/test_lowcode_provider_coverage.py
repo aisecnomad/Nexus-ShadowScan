@@ -1530,3 +1530,16 @@ def test_n8n_openai_assistant_node_is_an_agent(index):
     connector.collect = Mock(return_value=iter([wf]))
     (finding,) = connector.run()
     assert finding.kind == Kind.AGENT
+
+
+def test_named_provider_rejects_oversized_graph_before_visiting_nodes(monkeypatch):
+    from shadowscan.connectors.lowcode import graph
+
+    class OversizedNodes(list):
+        def __iter__(self):
+            raise AssertionError("node inspection started before the length check")
+
+    monkeypatch.setattr(graph, "MAX_GRAPH_NODES", 1)
+    result = graph.analyze_workflow_graph({"nodes": OversizedNodes([{}, {}])}, provider="n8n")
+    assert result.metadata["status"] == "incomplete"
+    assert result.issues == ["workflow graph exceeds node budget"]
