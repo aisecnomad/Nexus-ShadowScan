@@ -6,10 +6,11 @@ import base64
 import hashlib
 import html
 import json
+from typing import Any
 
 from shadowscan.governance import DECLARED_GOVERNANCE_KEY, declared_facts
 from shadowscan.mappings import describe, finding_references
-from shadowscan.models import DERIVED_METADATA_KEYS, ScanResult
+from shadowscan.models import DERIVED_METADATA_KEYS, Finding, ScanResult
 from shadowscan.reporters._publication import (
     has_inventory,
     publication_stats,
@@ -119,14 +120,21 @@ _COLUMNS = (
 )
 
 
-def render_html(result: ScanResult) -> str:
-    for finding in result.findings:
-        finding.sanitize()
-    s = result.summary()
-    parts: list[str] = []
+_HIDDEN_DETAIL_METADATA = frozenset(
+    {
+        "related",
+        "related_details",
+        "related_candidates",
+        "technologies",
+        "evidence_counts",
+        "agent_indicators",
+        "scan_root",
+    }
+)
+
+
+def _append_report_header(parts: list[str], result: ScanResult, s: dict[str, Any]) -> None:
     script_hash = base64.b64encode(hashlib.sha256(_JS.encode("utf-8")).digest()).decode("ascii")
-    # Permit only the shipped filter/sort script. Finding text cannot authorize
-    # another script or trigger outbound resource loads if escaping regresses.
     parts.append(
         "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
         "<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; "
@@ -165,22 +173,14 @@ def render_html(result: ScanResult) -> str:
     surfaces = sorted(s["by_surface"])
     parts.append(
         "<div class='controls'><input id='q' aria-label='Filter findings' placeholder='filter…' size='40'>"
-    )
-    parts.append(
         "<select id='lvl' aria-label='Risk level'><option value=''>all risk levels</option>"
         + "".join(f"<option value='{level}'>{level}</option>" for level in _LEVELS)
         + "</select>"
-    )
-    parts.append(
         "<select id='sf' aria-label='Surface'><option value=''>all surfaces</option>"
         + "".join(f"<option value='{_e(x)}'>{_e(x)}</option>" for x in surfaces)
         + "</select>"
-    )
-    parts.append(
         "<select id='sh' aria-label='Shadow status'><option value=''>shadow: any</option>"
         "<option value='yes'>shadow only</option><option value='no'>registered only</option></select>"
-    )
-    parts.append(
         "<span class='muted' role='status' style='align-self:center'>"
         "showing <span id='shown'></span> findings</span></div>"
     )
@@ -192,120 +192,121 @@ def render_html(result: ScanResult) -> str:
         )
         + "<th>Technologies</th></tr></thead><tbody>"
     )
-    inventory = has_inventory(result)
-    for n, f in enumerate(result.findings):
-        if f.shadow is None:
-            shadow = "unassessed" if inventory else ""
-        else:
-            shadow = "yes" if f.shadow else "no"
-        level = f.risk.level.value
-        labels = " ".join(f.frameworks + f.model_providers + f.tags + f.capabilities)
-        text = " ".join(
-            [
-                f.title,
-                f.resource,
-                f.owner or "",
-                labels,
-                f.kind.value,
-                f.surface.value,
-                f.provider or "",
-            ]
-        ).lower()
+
+
+def _append_finding_row(parts: list[str], n: int, f: Finding, *, inventory: bool) -> None:
+    if f.shadow is None:
+        shadow = "unassessed" if inventory else ""
+    else:
+        shadow = "yes" if f.shadow else "no"
+    level = f.risk.level.value
+    labels = " ".join(f.frameworks + f.model_providers + f.tags + f.capabilities)
+    text = " ".join(
+        [
+            f.title,
+            f.resource,
+            f.owner or "",
+            labels,
+            f.kind.value,
+            f.surface.value,
+            f.provider or "",
+        ]
+    ).lower()
+    parts.append(
+        f"<tr class='row' data-score='{_e(f.risk.score)}' data-level='{level}' data-shadow='{shadow}'"
+        f" data-surface='{_e(f.surface.value)}' data-kind='{_e(f.kind.value)}' data-title='{_e(f.title)}'"
+        f" data-owner='{_e(f.owner or '')}' data-confidence='{_e(f.confidence)}' data-text='{_e(text)}'>"
+    )
+    shadow_cell = "<span class=shadow>SHADOW</span>" if f.shadow else _e(f.registry_match or shadow)
+    parts.append(
+        f"<td><span class='pill {level}'>{level} {_e(f.risk.score)}</span></td><td>{shadow_cell}</td>"
+        f"<td>{_e(f.surface.value)}</td><td>{_e(f.kind.value)}</td>"
+        f"<td><button type='button' class='toggle' aria-expanded='false' aria-controls='d{n}'>"
+        f"{_e(f.title)}</button><br><code>{_e(f.resource)}</code></td><td>{_e(f.owner or '—')}</td>"
+        f"<td>{f.confidence:.2f}</td><td>{_tags((f.frameworks + f.model_providers)[:6])}</td></tr>"
+    )
+    parts.append(f"<tr class='detail' id='d{n}'><td colspan='8'>")
+    _append_finding_detail_header(parts, f)
+    _append_finding_detail_relations_and_evidence(parts, f)
+    parts.append("</td></tr>")
+
+
+def _append_finding_detail_header(parts: list[str], f: Finding) -> None:
+    parts.append(
+        f"<div><b>Id</b> <code>{_e(f.id)}</code> · <b>connector</b> <code>{_e(f.connector)}</code>"
+        f" · <b>type</b> {_e(f.resource_type)} · <b>where</b> {_e(f.provider or '')}"
+        f" {_e(f.account or '')} {_e(f.region or '')} · <b>seen</b> {_e(f.first_seen or '?')}"
+        f" → {_e(f.last_seen or '?')}</div>"
+    )
+    if f.capabilities:
+        parts.append("<div><b>Capabilities</b> " + _tags(f.capabilities) + "</div>")
+    if f.tags:
+        parts.append("<div><b>Tags</b> " + _tags(f.tags) + "</div>")
+    threats, controls = finding_references(f)
+    if threats:
+        parts.append(_references("Threats", threats))
+    if controls:
+        parts.append(_references("Controls", controls))
+    declared = declared_facts(f)
+    if declared:
+        source, facts = declared
+        items = "".join(f"<li>{_e(label)}: {_e(value)}</li>" for label, value in facts)
         parts.append(
-            f"<tr class='row' data-score='{_e(f.risk.score)}' data-level='{level}' data-shadow='{shadow}'"
-            f" data-surface='{_e(f.surface.value)}' data-kind='{_e(f.kind.value)}' data-title='{_e(f.title)}'"
-            f" data-owner='{_e(f.owner or '')}' data-confidence='{_e(f.confidence)}' data-text='{_e(text)}'>"
+            f"<div><b>Declared governance</b> (card <code>{_e(source)}</code>, not verified)"
+            f"<ul>{items}</ul></div>"
         )
-        shadow_cell = "<span class=shadow>SHADOW</span>" if f.shadow else _e(f.registry_match or shadow)
+    if f.models:
+        parts.append(f"<div><b>Models</b> {_e(', '.join(f.models[:8]))}</div>")
+    if f.permissions:
+        more = " …" if len(f.permissions) > 20 else ""
+        parts.append(f"<div><b>Permissions</b> {_e(', '.join(f.permissions[:20]))}{more}</div>")
+
+
+def _append_finding_detail_relations_and_evidence(parts: list[str], f: Finding) -> None:
+    related = related_finding_ids(f.metadata)
+    if related:
+        codes = " ".join(f"<code>{_e(r)}</code>" for r in related)
+        parts.append("<div><b>Related</b> " + codes + "</div>")
+    candidates = related_candidate_ids(f.metadata)
+    if candidates:
+        codes = " ".join(f"<code>{_e(r)}</code>" for r in candidates)
+        parts.append("<div><b>Possible related (review candidates)</b> " + codes + "</div>")
+    activity = f.metadata.get("runtime_activity")
+    if isinstance(activity, dict):
         parts.append(
-            f"<td><span class='pill {level}'>{level} {_e(f.risk.score)}</span></td><td>{shadow_cell}</td>"
-            f"<td>{_e(f.surface.value)}</td><td>{_e(f.kind.value)}</td>"
-            f"<td><button type='button' class='toggle' aria-expanded='false' aria-controls='d{n}'>"
-            f"{_e(f.title)}</button><br><code>{_e(f.resource)}</code></td><td>{_e(f.owner or '—')}</td>"
-            f"<td>{f.confidence:.2f}</td><td>{_tags((f.frameworks + f.model_providers)[:6])}</td></tr>"
+            f"<div><b>Gateway activity</b> {_e(activity.get('status'))};"
+            f" matching events: {_e(activity.get('events', 0))};"
+            f" production observed: {_e(activity.get('production_observed', False))}</div>"
         )
-        parts.append(f"<tr class='detail' id='d{n}'><td colspan='8'>")
+        parts.append(f"<div class='muted'>{_e(activity.get('limitations', ''))}</div>")
+    factors = [x for x in f.risk.factors if x.weight]
+    if factors:
+        items = "".join(
+            f"<li>{'+' if x.weight > 0 else ''}{x.weight} {_e(x.description)}</li>" for x in factors
+        )
+        parts.append("<div><b>Risk factors</b><ul>" + items + "</ul></div>")
+    parts.append("<div><b>Evidence</b>")
+    for e in sorted(f.evidence, key=lambda e: -e.weight)[:20]:
+        location = (" — <code>" + _e(e.location) + "</code>") if e.location else ""
+        snippet = ("<pre>" + _e(e.snippet) + "</pre>") if e.snippet else ""
         parts.append(
-            f"<div><b>Id</b> <code>{_e(f.id)}</code> · <b>connector</b> <code>{_e(f.connector)}</code>"
-            f" · <b>type</b> {_e(f.resource_type)} · <b>where</b> {_e(f.provider or '')}"
-            f" {_e(f.account or '')} {_e(f.region or '')} · <b>seen</b> {_e(f.first_seen or '?')}"
-            f" → {_e(f.last_seen or '?')}</div>"
+            f"<div class='ev'><span class='w'>{e.weight:.2f}</span>"
+            f"{_e(e.description)}{location}{snippet}</div>"
         )
-        if f.capabilities:
-            parts.append("<div><b>Capabilities</b> " + _tags(f.capabilities) + "</div>")
-        if f.tags:
-            parts.append("<div><b>Tags</b> " + _tags(f.tags) + "</div>")
-        threats, controls = finding_references(f)
-        if threats:
-            parts.append(_references("Threats", threats))
-        if controls:
-            parts.append(_references("Controls", controls))
-        declared = declared_facts(f)
-        if declared:
-            source, facts = declared
-            items = "".join(f"<li>{_e(label)}: {_e(value)}</li>" for label, value in facts)
-            parts.append(
-                f"<div><b>Declared governance</b> (card <code>{_e(source)}</code>, not verified)"
-                f"<ul>{items}</ul></div>"
-            )
-        if f.models:
-            parts.append(f"<div><b>Models</b> {_e(', '.join(f.models[:8]))}</div>")
-        if f.permissions:
-            more = " …" if len(f.permissions) > 20 else ""
-            parts.append(f"<div><b>Permissions</b> {_e(', '.join(f.permissions[:20]))}{more}</div>")
-        related = related_finding_ids(f.metadata)
-        if related:
-            codes = " ".join(f"<code>{_e(r)}</code>" for r in related)
-            parts.append("<div><b>Related</b> " + codes + "</div>")
-        candidates = related_candidate_ids(f.metadata)
-        if candidates:
-            codes = " ".join(f"<code>{_e(r)}</code>" for r in candidates)
-            parts.append("<div><b>Possible related (review candidates)</b> " + codes + "</div>")
-        activity = f.metadata.get("runtime_activity")
-        if isinstance(activity, dict):
-            parts.append(
-                f"<div><b>Gateway activity</b> {_e(activity.get('status'))};"
-                f" matching events: {_e(activity.get('events', 0))};"
-                f" production observed: {_e(activity.get('production_observed', False))}</div>"
-            )
-            parts.append(f"<div class='muted'>{_e(activity.get('limitations', ''))}</div>")
-        factors = [x for x in f.risk.factors if x.weight]
-        if factors:
-            items = "".join(
-                f"<li>{'+' if x.weight > 0 else ''}{x.weight} {_e(x.description)}</li>" for x in factors
-            )
-            parts.append("<div><b>Risk factors</b><ul>" + items + "</ul></div>")
-        parts.append("<div><b>Evidence</b>")
-        for e in sorted(f.evidence, key=lambda e: -e.weight)[:20]:
-            location = (" — <code>" + _e(e.location) + "</code>") if e.location else ""
-            snippet = ("<pre>" + _e(e.snippet) + "</pre>") if e.snippet else ""
-            parts.append(
-                f"<div class='ev'><span class='w'>{e.weight:.2f}</span>"
-                f"{_e(e.description)}{location}{snippet}</div>"
-            )
-        if len(f.evidence) > 20:
-            parts.append(f"<div class='muted'>… {len(f.evidence) - 20} more</div>")
-        parts.append("</div>")
-        hidden = {
-            "related",
-            "related_details",
-            "related_candidates",
-            "technologies",
-            "evidence_counts",
-            "agent_indicators",
-            "scan_root",
-        }
-        hidden |= DERIVED_METADATA_KEYS
-        if declared:
-            # Shown above as declared facts; a malformed block stays visible in the dump.
-            hidden.add(DECLARED_GOVERNANCE_KEY)
-        meta = {k: v for k, v in f.metadata.items() if k not in hidden}
-        if meta:
-            dumped = _e(json.dumps(meta, indent=2, default=str)[:6000])
-            parts.append(f"<details><summary class='muted'>metadata</summary><pre>{dumped}</pre></details>")
-        parts.append("</td></tr>")
-    parts.append("</tbody></table>")
-    parts.append("<footer><b>Connector statistics</b><ul>")
+    if len(f.evidence) > 20:
+        parts.append(f"<div class='muted'>… {len(f.evidence) - 20} more</div>")
+    parts.append("</div>")
+    hidden = set(_HIDDEN_DETAIL_METADATA) | DERIVED_METADATA_KEYS
+    if declared_facts(f):
+        hidden.add(DECLARED_GOVERNANCE_KEY)
+    meta = {k: v for k, v in f.metadata.items() if k not in hidden}
+    if meta:
+        dumped = _e(json.dumps(meta, indent=2, default=str)[:6000])
+        parts.append(f"<details><summary class='muted'>metadata</summary><pre>{dumped}</pre></details>")
+
+
+def _append_report_footer(parts: list[str], result: ScanResult) -> None:
+    parts.append("</tbody></table><footer><b>Connector statistics</b><ul>")
     for st in publication_stats(result):
         if st["skipped"]:
             status = "skipped"
@@ -325,10 +326,21 @@ def render_html(result: ScanResult) -> str:
         if diagnostics:
             parts.append("<ul>" + "".join(f"<li>{_e(message)}</li>" for message in diagnostics) + "</ul>")
         parts.append("</li>")
-    parts.append("</ul>")
     parts.append(
-        "<p><b>Threats and controls.</b> Evidence references, not compliance determinations."
+        "</ul><p><b>Threats and controls.</b> Evidence references, not compliance determinations."
         " Author mappings, not independently reviewed.</p></footer>"
+        "<script>" + _JS + "</script></body></html>"
     )
-    parts.append("<script>" + _JS + "</script></body></html>")
+
+
+def render_html(result: ScanResult) -> str:
+    for finding in result.findings:
+        finding.sanitize()
+    s = result.summary()
+    parts: list[str] = []
+    _append_report_header(parts, result, s)
+    inventory = has_inventory(result)
+    for n, f in enumerate(result.findings):
+        _append_finding_row(parts, n, f, inventory=inventory)
+    _append_report_footer(parts, result)
     return "".join(parts)

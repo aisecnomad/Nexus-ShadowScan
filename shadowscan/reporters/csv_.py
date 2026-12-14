@@ -55,6 +55,11 @@ _CELL_TRIMMED = frozenset(' \t\r\n\v\f\ufeff\u00a0"')
 _FORMULA_TRIGGERS = frozenset("=+-@")
 # Nothing to mark without a trigger or a tab, carriage return or line feed.
 _FORMULA_HINT = re.compile(r"[=+\-@\t\r\n]")
+_AFTER_DELIMITER_TAB_CR = re.compile(r"(?<=[,;\t|\r\n])[\t\r]")
+# Negative lookbehind prevents retrying inside a trimmed run when no trigger follows,
+# and possessive *+ scans each trimmed run at most once in O(N) C time.
+_TRIGGER_SPAN = re.compile(r'(?:^|(?<![ \t\r\n\v\f\ufeff\u00a0"]))[ \t\r\n\v\f\ufeff\u00a0"]*+[=+\-@]')
+_INTERNAL_BREAK = re.compile(r"[\t\r\n]")
 
 
 def _formula_marks(value: str) -> list[int]:
@@ -62,20 +67,18 @@ def _formula_marks(value: str) -> list[int]:
 
     Also offset 0 when the value starts with a line feed. In descending order.
     """
-    marks: list[int] = []
-    trigger_ahead = False  # the first character after any trimmed ones is a trigger
-    for index in range(len(value) - 1, -1, -1):
-        char = value[index]
-        if char in _FORMULA_TRIGGERS:
-            trigger_ahead = True
-        elif char not in _CELL_TRIMMED:
-            trigger_ahead = False
-        if index == 0:
-            if char in "\t\r\n" or trigger_ahead:
-                marks.append(0)
-        elif (char in "\t\r" or trigger_ahead) and value[index - 1] in _CELL_DELIMITERS:
-            marks.append(index)
-    return marks
+    if not value:
+        return []
+    marks: set[int] = {match.start() for match in _AFTER_DELIMITER_TAB_CR.finditer(value)}
+    if value[0] in "\t\r\n":
+        marks.add(0)
+    for span in _TRIGGER_SPAN.finditer(value):
+        start, end = span.start(), span.end()
+        if start == 0 or value[start - 1] in _CELL_DELIMITERS:
+            marks.add(start)
+        for line_break in _INTERNAL_BREAK.finditer(value, start, end - 1):
+            marks.add(line_break.end())
+    return sorted(marks, reverse=True)
 
 
 def _safe_cell(value: object) -> object:

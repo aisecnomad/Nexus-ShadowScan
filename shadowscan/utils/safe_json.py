@@ -17,11 +17,9 @@ class JSONIntegrityError(ValueError):
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise JSONIntegrityError("Duplicate JSON field")
-        result[key] = value
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise JSONIntegrityError("Duplicate JSON field")
     return result
 
 

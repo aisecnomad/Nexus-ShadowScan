@@ -12,7 +12,6 @@ consumers are bound after the walk (``resolve_reexport_sources``).
 from __future__ import annotations
 
 import re
-from bisect import bisect_right
 from collections.abc import Callable, Collection, Iterable, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import replace
@@ -34,6 +33,84 @@ from shadowscan.connectors.code.catalogs import (
 from shadowscan.connectors.code.cross_file_sources import CrossFileSources
 from shadowscan.connectors.code.dotnet_semantics import microsoft_tool_loop_matches
 from shadowscan.connectors.code.excerpts import _excerpt, _ExcerptSource, _LazyExcerpt, _Snippet
+from shadowscan.connectors.code.file_scan_helpers import (
+    _COLOCATED_SIGNATURES as _COLOCATED_SIGNATURES,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _CREDENTIAL_OVERLAP,
+    _CREDENTIAL_WINDOW,
+    _blank,
+    assign_source_agent_regions,
+    build_artifact_finding,
+    build_lockfile_finding,
+    collect_mcp_server_constructions,
+    collect_model_literal_matches,
+    filter_code_matches,
+    image_matches_for_artifact,
+    looks_like_mcp_config,
+    populate_agent_definition_info,
+    record_posture_and_approvals,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _IAC_EXTENSIONS as _IAC_EXTENSIONS,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _IAC_MODEL_RE as _IAC_MODEL_RE,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _LFS_POINTER_TEXT as _LFS_POINTER_TEXT,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _LLM_CATEGORIES as _LLM_CATEGORIES,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _MANIFEST_EXTENSIONS as _MANIFEST_EXTENSIONS,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _MAX_AGENT_DEFINITIONS as _MAX_AGENT_DEFINITIONS,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _MAX_CARD_FILES as _MAX_CARD_FILES,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _MAX_LISTED_RULE_FILES as _MAX_LISTED_RULE_FILES,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _MAX_MCP_SERVER_CONSTRUCTIONS as _MAX_MCP_SERVER_CONSTRUCTIONS,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _MAX_MCP_TOOLS as _MAX_MCP_TOOLS,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _MCP_REGISTRATION_RE as _MCP_REGISTRATION_RE,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _MCP_SERVER_IMPORT_RE as _MCP_SERVER_IMPORT_RE,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _WORKFLOW_EXTENSIONS as _WORKFLOW_EXTENSIONS,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _WORKFLOW_FILE as _WORKFLOW_FILE,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _XML_EXTENSIONS as _XML_EXTENSIONS,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    CI_IMAGE_WEIGHT_SCALE as CI_IMAGE_WEIGHT_SCALE,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _content_declares_mcp as _content_declares_mcp,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _mentions_mcp_keys as _mentions_mcp_keys,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _text_may_declare_mcp as _text_may_declare_mcp,
+)
+from shadowscan.connectors.code.file_scan_helpers import (
+    _yaml_declares_mcp as _yaml_declares_mcp,
+)
 from shadowscan.connectors.code.go_semantics import langchaingo_agent_matches
 from shadowscan.connectors.code.instruction_content import MAX_TEXT_BYTES as MAX_INSTRUCTION_TEXT_BYTES
 from shadowscan.connectors.code.instruction_content import inspect_instruction_text
@@ -52,7 +129,7 @@ from shadowscan.connectors.code.manifests import (
     manifest_comment_projection,
     parse_manifest,
 )
-from shadowscan.connectors.code.mcp_config import _parse_mcp_servers, json_readings_declare_mcp
+from shadowscan.connectors.code.mcp_config import _parse_mcp_servers
 from shadowscan.connectors.code.mcp_tools import MCPToolLimitError, mcp_tool_names
 from shadowscan.connectors.code.model_artifacts import (
     ARTIFACT_SUFFIXES,
@@ -60,16 +137,8 @@ from shadowscan.connectors.code.model_artifacts import (
     inspect_artifact,
 )
 from shadowscan.connectors.code.model_identifiers import (
-    _MODEL_KEY_VALUE_RE,
     _MODEL_LITERAL_CONFIG_EXTENSIONS,
-    _MODEL_QUOTED_RE,
-    _MODEL_ROUTE_PREFIXES,
-    _MODEL_STEMS,
-    MAX_MODEL_LITERAL_OCCURRENCES,
     MAX_MODEL_LITERALS_PER_FILE,
-    MAX_MODEL_MATCHES_PER_SIGNATURE,
-    _has_model_stem,
-    _model_lookalike,
 )
 from shadowscan.connectors.code.path_context import _is_pipeline_file, _is_test_path
 from shadowscan.connectors.code.python_reexports import (
@@ -80,15 +149,11 @@ from shadowscan.connectors.code.python_reexports import (
 from shadowscan.connectors.code.rule_packs import detection_rule_format
 from shadowscan.connectors.code.scan_records import (
     _DEDICATED_MCP_CONFIG_NAMES,
-    _MCP_TRANSPORTS,
     CREDENTIAL_FILE_NAMES,
     FindingBase,
-    _bundled_signature,
-    _document_declares_mcp,
     _env_values_file,
     _local_module_predicate,
     _MatchedSource,
-    _names_mcp_key,
     _Project,
     _read_issue_reason,
     _SourceFile,
@@ -101,9 +166,8 @@ from shadowscan.connectors.code.semantic_config import (
     parse_agent_manifest,
     structured_code_matches,
 )
-from shadowscan.connectors.code.semantic_config import bounded_metadata as _clip
+from shadowscan.connectors.code.semantic_config import bounded_metadata as _clip  # noqa: F401
 from shadowscan.connectors.code.skill_audit import audit_skill_text
-from shadowscan.connectors.code.source_identity import named_construction_spans
 from shadowscan.connectors.code.source_ranges import noncode_ranges, nul_reading_ranges
 from shadowscan.connectors.code.source_semantics import (
     MAX_CALL_TEXT,
@@ -125,18 +189,14 @@ from shadowscan.connectors.code.source_text import (
     _quote_plain_values,
     _redacted_source,
     _structured_context,
-    _within,
     _without_ipython_lines,
     _without_source_ranges,
     _without_xml_comments,
     foreign_cell,
 )
 from shadowscan.connectors.code.template_source import rendered_template
-from shadowscan.connectors.code.tool_attribution import ToolRegions
 from shadowscan.connectors.code.walk import (
     _AGENT_DEFINITION_DIRS,
-    _MCP_STRUCTURE_SUFFIXES,
-    MCP_CONFIG_NAMES,
     TreeWalker,
     _analyzed_by_name,
     _guessed_mcp_name,
@@ -146,28 +206,20 @@ from shadowscan.connectors.code.walk import (
     isolated,
 )
 from shadowscan.connectors.common import placeholder_reason
-from shadowscan.connectors.posture import (
-    CLIENT_SIGNATURES,
-    approval_settings,
-    canonical_settings_path,
-    posture_client,
-)
-from shadowscan.connectors.posture import assess as assess_posture
-from shadowscan.connectors.posture import parseable as posture_parseable
-from shadowscan.models import Evidence, Kind
+from shadowscan.connectors.posture import assess as assess_posture  # noqa: F401
+from shadowscan.connectors.posture import parseable as posture_parseable  # noqa: F401
 from shadowscan.signatures import Match
 from shadowscan.signatures.matcher import (
     MAX_SECRETS_PER_SIGNAL,
     SOURCE_EXTENSIONS,
     MatchTimeoutError,
-    _finditer,
     language_for_path,
     reported_credential,
     separate_budget,
 )
-from shadowscan.utils.git import LFS_POINTER_MAX_BYTES, LFS_POINTER_PREFIX
-from shadowscan.utils.jsonc import load_json_lenient as _load_json_lenient
-from shadowscan.utils.redaction import SanitizationLimitError, sanitize, sanitize_text
+from shadowscan.utils.git import LFS_POINTER_MAX_BYTES
+from shadowscan.utils.jsonc import load_json_lenient as _load_json_lenient  # noqa: F401
+from shadowscan.utils.redaction import SanitizationLimitError, sanitize_text
 from shadowscan.utils.safe_json import JSONIntegrityError
 from shadowscan.utils.safe_yaml import YAMLIntegrityError, YAMLResourceLimitError, strict_bounded_safe_load
 from shadowscan.utils.text import (
@@ -184,47 +236,6 @@ from shadowscan.utils.text import (
 if TYPE_CHECKING:  # filesystem imports this module
     from shadowscan.connectors.code.filesystem import _ScanState
 
-# Registered MCP tool names retained per project.
-_MAX_MCP_TOOLS = 200
-# A notebook's binary output values are read for credentials in windows this long,
-# overlapping by more than any credential's length.
-_CREDENTIAL_WINDOW = 4096
-_CREDENTIAL_OVERLAP = 256
-# Server constructions listed under metadata.mcp_server; the capability does not
-# depend on the list, so the bound is disclosed on the finding, not a coverage gap.
-_MAX_MCP_SERVER_CONSTRUCTIONS = 50
-# Server idioms that register tools or run a server rather than construct one.
-_MCP_REGISTRATION_RE = re.compile(
-    r"\A@|\.(?:tool|registerTool|list_tools|call_tool|run)\s*\(|\A\[McpServerTool"
-)
-# An import of an MCP SDK's server module (Python or JavaScript). A lexical
-# construction pattern in a file that binds no server class is server evidence
-# only next to such an import; otherwise it may name a local class.
-_MCP_SERVER_IMPORT_RE = re.compile(
-    r"\bmcp\.server\b|\bfastmcp\b|@modelcontextprotocol/sdk/server\b|[\"']mcp-framework[\"']"
-)
-# Detection-rule pack paths listed in a project finding's metadata.
-_MAX_LISTED_RULE_FILES = 20
-# A container image that runs a CI job is a mention of that product at this
-# share of the image signal's weight; a deployed image keeps full weight.
-CI_IMAGE_WEIGHT_SCALE = 0.3
-
-# The first line of a Git LFS pointer file (at most LFS_POINTER_MAX_BYTES long).
-_LFS_POINTER_TEXT = LFS_POINTER_PREFIX.decode("ascii")
-
-
-# Files that may be manifests whatever their name: IaC, compose, CI and deployment templates.
-_MANIFEST_EXTENSIONS = frozenset({".tf", ".bicep", ".yml", ".yaml", ".json", ".hcl"})
-# XML-based files whose comments are masked before content matching.
-_XML_EXTENSIONS = frozenset({".xml", ".props", ".targets", ".csproj", ".fsproj", ".vbproj"})
-# Structured files whose platform matches can describe an exported workflow.
-_WORKFLOW_EXTENSIONS = frozenset({".json", ".yaml", ".yml"})
-
-
-# Categories whose evidence shows that a file itself talks to a model.
-_LLM_CATEGORIES = frozenset({"provider", "framework", "protocol", "platform", "cloud-service"})
-# Signatures that are only meaningful when the same file also invokes an LLM.
-_COLOCATED_SIGNATURES = frozenset({"heuristic.llm-command-execution"})
 # IAM statements granting every action (Terraform, CloudFormation, ARM/Bicep JSON).
 # Whitespace runs are matched possessively: ``\s*\[?\s*`` backtracks
 # quadratically over a long run of blank space after ``Action:``, and the
@@ -234,15 +245,6 @@ _IAM_WILDCARD_RE = regex.compile(
     r"""(?i)["']?\bActions?["']?\s*+[:=]\s*+(?:\[\s*+)?["']\*["']"""
     r"""|["'](?:bedrock|iam|sts|lambda|s3|secretsmanager|kms):\*["']"""
 )
-_IAC_MODEL_RE = re.compile(
-    r"""(?i)\b(?:foundation_?model(?:_?(?:id|arn))?|model_?id|model_?name|model)\b"""
-    r"""["']?\s*[:=]\s*["']([A-Za-z0-9][A-Za-z0-9._:/@-]{2,199})["']"""
-)
-_IAC_EXTENSIONS = frozenset({".tf", ".hcl", ".bicep", ".json", ".yaml", ".yml"})
-
-
-_MAX_CARD_FILES = 200
-_MAX_AGENT_DEFINITIONS = 50
 
 
 class FileScanner:
@@ -272,9 +274,7 @@ class FileScanner:
     ) -> None:
         self.ctx = ctx
         self.index = ctx.index
-        # Size limits, artifact selection, read notes and lockfile gaps belong to the walk.
         self.walker = walker
-        # Inventory findings (artifacts, lockfiles) carry the connector's identity.
         self._base = base
         self.max_file_size = max_file_size
         self.max_ast_nodes = max_ast_nodes
@@ -288,14 +288,7 @@ class FileScanner:
         self.cross_file = CrossFileSources(self)
 
     def scan_file(self, scan: _ScanState, rel: str, path: Path, proj_root: str) -> None:
-        """Run every analysis pass over one file of the walk.
-
-        ``path`` is where the file is read; ``rel`` is where a client reads it,
-        and decides everything by name. They differ for an agent-configuration
-        link read at its link path (``TreeWalker._alias_entries``):
-        ``.vscode/settings.json`` linked to ``config/settings.json.example`` is
-        a settings file, whatever its target is called.
-        """
+        """Run every analysis pass over one file of the walk."""
         name, suffix = PurePosixPath(rel).name, PurePosixPath(rel).suffix.lower()
         proj = scan.projects.setdefault(proj_root, _Project(proj_root))
         scan.reexports.note_path(proj_root, rel)
@@ -306,78 +299,17 @@ class FileScanner:
         if lang:
             proj.languages.add(lang)
 
-        if self.walker.model_artifact_name(name):
-            on_disk = (
-                PurePosixPath(path.relative_to(scan.base).as_posix()) if scan.base else PurePosixPath(rel)
-            )
+        if self.walker.model_artifact_name(name) and self._inspect_model_artifact(scan, rel, path, suffix):
+            return
 
-            def charge(size: int) -> None:
-                if size > scan.artifact_bytes_remaining:
-                    raise ArtifactBudgetExhausted("artifact scan-wide metadata byte limit exceeded")
-                scan.artifact_bytes_remaining -= size
-
-            def skip_charge(size: int) -> None:
-                if size > scan.artifact_skip_bytes_remaining:
-                    raise ArtifactBudgetExhausted("artifact scan-wide array skip byte limit exceeded")
-                scan.artifact_skip_bytes_remaining -= size
-
-            try:
-                result = inspect_artifact(
-                    on_disk,
-                    dir_fd=scan.root_fd,
-                    max_bytes=self.model_metadata_bytes,
-                    check=self.ctx.check_deadline,
-                    charge=charge,
-                    skip_charge=skip_charge,
-                )
-            except ArtifactBudgetExhausted:
-                # The root's budget is spent: count the file once (reported
-                # after the walk) and still give it the text analysis below.
-                scan.artifacts_uninspected += 1
-                result = None
-            if result is not None:
-                kind = Kind.INFRA if result.format == "pyinstaller" else Kind.LOCAL_MODEL
-                finding = self._base(
-                    scan.label,
-                    scan.root,
-                    rel,
-                    kind,
-                    f"{result.format} artifact inventory: {rel}",
-                    "binary-artifact",
-                )
-                finding.metadata["artifact_inventory"] = {
-                    "format": result.format,
-                    **result.metadata,
-                    "limitations": result.limitations,
-                }
-                finding.add_tag("artifact-inventory-only")
-                finding.add_evidence(
-                    Evidence(
-                        signal=f"artifact-format:{result.format}",
-                        description="Bounded file-format metadata observed; execution is unobserved",
-                        location=rel,
-                        weight=0.4,
-                    )
-                )
-                finding.recompute_confidence()
-                scan.inventory_findings.append(finding)
-            # Extensionless text can still be a source/configuration file.
-            if suffix in ARTIFACT_SUFFIXES or result is not None:
-                return
-
-        # 1. file-name signals (config files of agents / MCP / A2A ...)
         file_matches = self.index.match_file(rel)
         by_name = _analyzed_by_name(name)
-        if not (by_name or file_matches):
-            return
-        if self.triage and not file_matches and suffix in SOURCE_EXTENSIONS:
-            # Triage never reads plain source files; the per-root warning
-            # already discloses the skipped stages.
+        if not (by_name or file_matches) or (
+            self.triage and not file_matches and suffix in SOURCE_EXTENSIONS
+        ):
             return
         credential_file = name.lower() in CREDENTIAL_FILE_NAMES
         if credential_file:
-            # Only the credential pass reads a tool credential file, but its name is evidence
-            # in every mode: '.codex/.netrc' configures Codex as '.codex/config.toml' does.
             self._record_name_matches(proj, rel, file_matches)
             if not self.scan_secrets or self.triage:
                 return
@@ -390,6 +322,66 @@ class FileScanner:
         if loaded is None:
             _note_unread_settings(proj, rel)
             return
+        self._dispatch_loaded_file(
+            scan,
+            proj=proj,
+            proj_root=proj_root,
+            rel=rel,
+            path=path,
+            name=name,
+            suffix=suffix,
+            lang=lang,
+            file_matches=file_matches,
+            credential_file=credential_file,
+            loaded=loaded,
+        )
+
+    def _inspect_model_artifact(self, scan: _ScanState, rel: str, path: Path, suffix: str) -> bool:
+        on_disk = PurePosixPath(path.relative_to(scan.base).as_posix()) if scan.base else PurePosixPath(rel)
+
+        def charge(size: int) -> None:
+            if size > scan.artifact_bytes_remaining:
+                raise ArtifactBudgetExhausted("artifact scan-wide metadata byte limit exceeded")
+            scan.artifact_bytes_remaining -= size
+
+        def skip_charge(size: int) -> None:
+            if size > scan.artifact_skip_bytes_remaining:
+                raise ArtifactBudgetExhausted("artifact scan-wide array skip byte limit exceeded")
+            scan.artifact_skip_bytes_remaining -= size
+
+        try:
+            result = inspect_artifact(
+                on_disk,
+                dir_fd=scan.root_fd,
+                max_bytes=self.model_metadata_bytes,
+                check=self.ctx.check_deadline,
+                charge=charge,
+                skip_charge=skip_charge,
+            )
+        except ArtifactBudgetExhausted:
+            scan.artifacts_uninspected += 1
+            result = None
+        if result is not None:
+            scan.inventory_findings.append(
+                build_artifact_finding(self._base, scan.label, scan.root, rel, result)
+            )
+        return suffix in ARTIFACT_SUFFIXES or result is not None
+
+    def _dispatch_loaded_file(
+        self,
+        scan: _ScanState,
+        *,
+        proj: _Project,
+        proj_root: str,
+        rel: str,
+        path: Path,
+        name: str,
+        suffix: str,
+        lang: str | None,
+        file_matches: list[Match],
+        credential_file: bool,
+        loaded: tuple[str, str | None, _CellSpans, _CellSpans],
+    ) -> None:
         text, raw_notebook, cells, foreign = loaded
         if credential_file or name.lower() in LOCKFILE_NAMES:
             read = _SourceFile(
@@ -408,9 +400,6 @@ class FileScanner:
             return
         nul_text = None
         if "\x00" in text and suffix != ".ipynb":
-            # Bash drops NUL bytes from a script, so `api.open<NUL>ai.com` runs as api.openai.com: names
-            # are matched without them. Node and PHP keep them, so a source file is also lexed as it was
-            # read (``_match_source``). Lines do not move.
             nul_text, text = text, text.replace("\x00", "")
         file = _SourceFile(
             rel=rel,
@@ -425,62 +414,53 @@ class FileScanner:
             cells=cells,
             foreign=foreign,
         )
+        self._run_file_passes(scan, file, name)
+
+    def _run_file_passes(self, scan: _ScanState, file: _SourceFile, name: str) -> None:
+        rel, path, text, proj = file.rel, file.path, file.text, file.proj
         file.structure, file.structure_strict = self._structure_for(rel, text)
         file.excerpts = _ExcerptSource(rel, path, text, file.structure)
         try:
             if file.ext in SOURCE_EXTENSIONS:
-                # One literal scan serves the credential, import and code passes of
-                # a source file. Other files run the credential pass alone, whose
-                # own few literals are cheaper than the union.
                 file.literals = self.index.literal_scan(text, file.lang)
             self._record_file_matches(file)
-            if name == "SKILL.md":
-                audit = audit_skill_text(text)
-                proj.skill_audits[rel] = audit
-                if audit.incomplete:
-                    self.ctx.warn(
-                        f"code.filesystem: {rel}: static instruction audit incomplete",
-                        incomplete=True,
-                        reason="analysis-limit",
-                    )
-            if any(rel in files for files in proj.coding_agent_files.values()):
-                # Inspect the same confined snapshot as every other analysis pass.
-                if len(text.encode("utf-8")) > MAX_INSTRUCTION_TEXT_BYTES:
-                    self.ctx.warn(
-                        f"code.filesystem: {rel}: instruction content exceeds inspection limit; "
-                        "coverage incomplete",
-                        incomplete=True,
-                        reason="analysis-limit",
-                    )
-                else:
-                    proj.instruction_hits[rel] = inspect_instruction_text(text)
+            self._audit_agent_instructions(proj, rel, name, text)
             if self.scan_secrets and not self.triage:
                 self._detect_secrets(scan, file)
             if self._record_detection_rules(file):
-                # A rule pack lists the names and hosts it detects. Its content
-                # is data, not usage or configuration of those products.
                 return
             self._detect_mcp(scan, file)
-
-            # 2. manifests (dependencies, images, env names, IaC types)
             self._scan_manifest(scan, file)
             if file.ext in _IAC_EXTENSIONS and not file.is_mcp:
                 self._scan_iac(scan, file)
-
-            # 3. source & config content
             self._scan_content(scan, file)
-
-            # 4. special files
             self._record_special_files(scan, file)
         finally:
             if not file.reexport_pending:
                 self._settle_excerpts(file)
             elif file.excerpts.structure is not None:
-                # A queued consumer is settled after its analysis, but redacted
-                # here, under the walk's deadline accounting like every other
-                # file: what the re-export pass, a consumer it never reaches and
-                # emit read from it afterwards is only cut from the redacted lines.
                 self._redacted_lines(file)
+
+    def _audit_agent_instructions(self, proj: _Project, rel: str, name: str, text: str) -> None:
+        if name == "SKILL.md":
+            audit = audit_skill_text(text)
+            proj.skill_audits[rel] = audit
+            if audit.incomplete:
+                self.ctx.warn(
+                    f"code.filesystem: {rel}: static instruction audit incomplete",
+                    incomplete=True,
+                    reason="analysis-limit",
+                )
+        if any(rel in files for files in proj.coding_agent_files.values()):
+            if len(text.encode("utf-8")) > MAX_INSTRUCTION_TEXT_BYTES:
+                self.ctx.warn(
+                    f"code.filesystem: {rel}: instruction content exceeds inspection limit; "
+                    "coverage incomplete",
+                    incomplete=True,
+                    reason="analysis-limit",
+                )
+            else:
+                proj.instruction_hits[rel] = inspect_instruction_text(text)
 
     def _read_source(
         self, rel: str, path: Path, root_fd: int, base: Path | None = None, *, named: bool = True
@@ -845,31 +825,7 @@ class FileScanner:
                 continue
             m.extra["verified_agent"] = file.card_valid
             self._record(file.proj, m, file.rel, None)
-        client = posture_client(file.rel)
-        canonical = canonical_settings_path(file.rel)
-        if client is not None and canonical is not None and canonical != file.rel:
-            # A case or trailing-dot variant of a settings file ('.CLAUDE/settings.local.json'),
-            # which macOS and Windows clients read as their settings, matches no file-name
-            # signature: establish the client as the documented spelling would, located here.
-            sig_id = CLIENT_SIGNATURES[client]
-            if not any(m.signature_id == sig_id for m in file.file_matches):
-                for m in self.index.match_file(canonical):
-                    if m.signature_id == sig_id:
-                        self._record(file.proj, m, file.rel, None)
-        issues = assess_posture(file.rel, file.text)
-        if issues:
-            for issue in issues:
-                sig_id = CLIENT_SIGNATURES[issue.client]
-                entry = {**issue.as_dict(), "file": file.rel}
-                if entry not in file.proj.posture.setdefault(sig_id, []):
-                    file.proj.posture[sig_id].append(entry)
-        if not posture_parseable(file.rel, file.text):
-            _note_unread_settings(file.proj, file.rel)
-        for setting in approval_settings(file.rel, file.text) or []:
-            sig_id = CLIENT_SIGNATURES[setting.client]
-            approval = {**setting.as_dict(), "file": file.rel}
-            if approval not in file.proj.approvals.setdefault(sig_id, []):
-                file.proj.approvals[sig_id].append(approval)
+        record_posture_and_approvals(self.index, file, lambda m: self._record(file.proj, m, file.rel, None))
 
     def _detect_secrets(self, scan: _ScanState, file: _SourceFile) -> None:
         """Collect provider credentials from the file text and a notebook's raw document.
@@ -1018,55 +974,9 @@ class FileScanner:
 
     def _lockfile_inventory(self, scan: _ScanState, rel: str, inventory: LockInventory) -> None:
         """Keep locked dependencies separate from deployment and source observations."""
-        packages = []
-        signatures: set[str] = set()
-        for package in inventory.packages:
-            if package.root:
-                continue
-            matches = self.index.match_dependency(package.ecosystem, package.name)
-            if not matches:
-                continue
-            signatures.update(m.signature_id for m in matches)
-            packages.append(
-                {
-                    "ecosystem": package.ecosystem,
-                    "name": package.name,
-                    "version": package.version,
-                    "source_type": package.source,
-                    "relationship": package.relationship,
-                }
-            )
-        if not packages:
-            return
-        finding = self._base(
-            scan.label,
-            scan.root,
-            rel,
-            Kind.FRAMEWORK_USAGE,
-            f"AI dependency lockfile inventory: {rel}",
-            "lockfile-inventory",
-        )
-        finding.frameworks = sorted(signatures)
-        finding.metadata["lockfile_inventory"] = {
-            "format": inventory.format,
-            "package_count": sum(not p.root for p in inventory.packages),
-            "dependency_edge_count": inventory.edge_count,
-            "roots_known": inventory.roots_known,
-            "matched_packages": packages,
-            "limitations": inventory.limitations,
-        }
-        finding.add_tag("dependency-inventory-only")
-        finding.add_evidence(
-            Evidence(
-                signal="dependency:locked-inventory",
-                description="AI dependencies recorded in lockfile; installation and execution unobserved",
-                location=rel,
-                weight=0.4,
-                attributes={"confidence_group": "locked-dependencies"},
-            )
-        )
-        finding.recompute_confidence()
-        scan.inventory_findings.append(finding)
+        finding = build_lockfile_finding(self.index, self._base, scan.label, scan.root, rel, inventory)
+        if finding is not None:
+            scan.inventory_findings.append(finding)
 
     def _scan_manifest(self, scan: _ScanState, file: _SourceFile) -> None:
         """Match the dependencies and artifacts (images, env names, IaC types) a manifest declares."""
@@ -1280,38 +1190,7 @@ class FileScanner:
             bound.extend(extra_bound)
         file, content_text = source.file, source.text
         if self.agent_granularity == "source" and file.lang == "python" and file.ext == ".py" and not unbound:
-            verified = {
-                tuple(m.extra["bound_call_span"])
-                for m in bound
-                if m.extra.get("verified_agent") and m.extra.get("bound_call_span")
-            }
-            regions: dict[tuple[int, int], ToolRegions] = {}
-            unresolved: list[tuple[int, int]] = []
-            names = named_construction_spans(
-                content_text,
-                max_ast_nodes=self.max_ast_nodes,
-                verified_spans=verified,
-                tool_regions=regions,
-                unresolved_regions=unresolved,
-            )
-            file.source_agent_regions = [
-                (start, end, names[span])
-                for span, region in regions.items()
-                for start, end in (*region.bodies, *region.declarations)
-            ]
-            if any(
-                m.extra.get("registered_tool_paths")
-                or (m.extra.get("verified_agent") and not m.extra.get("bound_call_span"))
-                for m in bound
-            ):
-                # Decorator registrations and dispatch loops are not source
-                # identities; whatever tools they reach stay project evidence.
-                unresolved = [(0, len(content_text))]
-            file.project_tool_regions = unresolved
-            for m in bound:
-                span = m.extra.get("bound_call_span")
-                if span is not None and tuple(span) in verified and tuple(span) in names:
-                    m.extra["source_agent_binding"] = names[tuple(span)]
+            assign_source_agent_regions(file, content_text, bound, self.max_ast_nodes)
         self._record_source(source, bound, unbound)
 
     def _record_source(
@@ -1358,65 +1237,8 @@ class FileScanner:
         *,
         source: bool,
     ) -> None:
-        """Record the model identifiers a source or configuration file names (medium weight).
-
-        Quoted literals (and, in configuration, unquoted values after a
-        model-ish key) that carry a vendor stem are handed to the anchored
-        ``model`` signatures, as a whole and, for a route such as
-        ``bedrock/anthropic.claude-...``, by their last path segment, so the
-        route's provider and the model's vendor are both attributed. Comments
-        are skipped where the lexer masked them. Each match is tagged
-        ``model_literal`` (weight capped at emit time) and, outside source
-        files, ``data_mention``: a model id in a data file names a model as a
-        domain names a host, so it anchors nothing and keeps a pricing table a
-        catalog. At most ``MAX_MODEL_LITERAL_OCCURRENCES`` literals with a
-        vendor stem are read per pass, and ``MAX_MODEL_LITERALS_PER_FILE`` distinct
-        ones matched (ordinary strings are skipped in the match
-        iterator and do not count) and ``MAX_MODEL_MATCHES_PER_SIGNATURE``
-        matches kept per signature; unread candidates leave coverage incomplete.
-        """
-        lowered_text = content_text.lower()
-        if not any(stem in lowered_text for stem in _MODEL_STEMS):
-            return
-        starts = [start for start, _ in comments]
-        ends = [end for _, end in comments]
-
-        def in_comment(offset: int) -> bool:
-            previous = bisect_right(starts, offset) - 1
-            return previous >= 0 and offset < ends[previous]
-
-        literals: list[tuple[int, str]] = []
-        limited = False
-        quoted = _finditer(
-            _MODEL_QUOTED_RE,
-            content_text,
-            "model identifiers",
-            MAX_MODEL_LITERAL_OCCURRENCES + 1,
-            in_comment if starts else None,
-            lambda m: _has_model_stem(m.group(2)),
-        )
-        limited = len(quoted) > MAX_MODEL_LITERAL_OCCURRENCES
-        literals.extend((m.start(2), m.group(2)) for m in quoted[:MAX_MODEL_LITERAL_OCCURRENCES])
-        if not source:
-            keyed = _finditer(
-                _MODEL_KEY_VALUE_RE,
-                content_text,
-                "model identifiers",
-                MAX_MODEL_LITERAL_OCCURRENCES + 1,
-                selected=lambda m: _has_model_stem(m.group(1)),
-            )
-            limited = limited or len(keyed) > MAX_MODEL_LITERAL_OCCURRENCES
-            literals.extend((m.start(1), m.group(1)) for m in keyed[:MAX_MODEL_LITERAL_OCCURRENCES])
-        # A literal's matches depend on its value alone, and a repeat was never
-        # recorded twice (``seen`` below): each distinct value is matched once, at
-        # its first offset, and the bound counts distinct values. A package's own
-        # dotted module names ("llama_index.core", carrying the "llama" stem)
-        # repeat throughout its mapping files.
-        first: dict[str, int] = {}
-        for offset, value in sorted(literals):
-            first.setdefault(value, offset)
-        limited = limited or len(first) > MAX_MODEL_LITERALS_PER_FILE
-        literals = sorted((offset, value) for value, offset in first.items())[:MAX_MODEL_LITERALS_PER_FILE]
+        """Record the model identifiers a source or configuration file names (medium weight)."""
+        matched, limited = collect_model_literal_matches(self.index, content_text, comments, source=source)
         if limited:
             self.walker._gap(
                 file.rel,
@@ -1425,35 +1247,8 @@ class FileScanner:
                 suffix=False,
                 reason="analysis-limit",
             )
-        literals.sort()
-        line_at = line_counter(content_text)
-        kept: dict[str, int] = {}
-        seen: set[tuple[str, str]] = set()
-        for offset, value in literals:
-            lowered = value.lower()
-            candidates = [value]
-            if "/" in value and lowered.startswith(_MODEL_ROUTE_PREFIXES):
-                tail = value.rsplit("/", 1)[-1]
-                if _model_lookalike(tail.lower()):
-                    continue  # a route to a tool is no more a model than the tool
-                if len(tail) >= 3:
-                    candidates.append(tail)
-            elif _model_lookalike(lowered):
-                continue
-            line = line_at(offset)
-            for candidate in candidates:
-                for m in self.index.match_model(candidate):
-                    key = (m.signature_id, candidate)
-                    if key in seen or kept.get(m.signature_id, 0) >= MAX_MODEL_MATCHES_PER_SIGNATURE:
-                        continue
-                    seen.add(key)
-                    kept[m.signature_id] = kept.get(m.signature_id, 0) + 1
-                    m.line = line
-                    m.value = candidate  # the whole id, not the family prefix the pattern matched
-                    m.extra["model_literal"] = True
-                    if not source:
-                        m.extra["data_mention"] = True
-                    self._record_content(file, m, self._lazy_excerpt(file, line))
+        for m in matched:
+            self._record_content(file, m, self._lazy_excerpt(file, m.line))
 
     def _bound_matches(
         self,
@@ -1596,150 +1391,14 @@ class FileScanner:
         unbound: Sequence[tuple[int, int]] = (),
         mcp_server_imported: bool = False,
     ) -> None:
-        # The binder's evidence for a signal on a line replaces its lexical match.
-        bound_signals = {(m.signature_id, id(m.signal), m.line) for m in bound}
-        # So does an import-bound MCP server construction for the server pattern of its line.
-        construction_lines = {m.line for m in bound if "mcp_server_construction" in m.extra}
-        configured_spans = {
-            m.extra["configured_call_span"] for m in bound if "configured_call_span" in m.extra
-        }
-        genkit_spans = {
-            m.extra["configured_call_span"]
-            for m in bound
-            if m.signature_id == "framework.genkit" and "configured_call_span" in m.extra
-        }
-        tool_regions = [span for match in bound for span in match.extra.get("registered_tool_regions", ())]
-        tool_declarations = [
-            span for match in bound for span in match.extra.get("registered_tool_declarations", ())
-        ]
-        for m in code_matches:
-            if m.signature_id in _COLOCATED_SIGNATURES and not file_uses_llm:
-                continue
-            if _within(m.extra.get("start", -1), file.unparsed):
-                # An import/dependency corroborates a library name, not the
-                # semantics of code this interpreter could not parse. Keep
-                # every lexical observation without promoting an agent,
-                # claiming workload capabilities or constructing an MCP server.
-                m.extra.update(
-                    lexical_source=file.lang,
-                    verified_agent=False,
-                    source_capabilities=[],
-                    source_unparsed=True,
-                )
-                if m.signature_id == "protocol.mcp":
-                    m.extra["mcp_construction_unbound"] = True
-                self._record_content(file, m, self._lazy_excerpt(file, m.line))
-                continue
-            if file.lang not in {"python", "javascript"}:
-                # Lexical candidates in these languages need
-                # corroborating library evidence at emit time;
-                # narrow import proofs are recorded separately.
-                m.extra["lexical_source"] = file.lang
-                if file.ext == ".cs" and m.signature_id == "heuristic.tool-use":
-                    # A local collection called tools is not registered model
-                    # dispatch, and may be cleared or disabled before use.
-                    # Keep the idiom for review; the C# loop proof owns the
-                    # active capability rather than this declaration's name.
-                    m.extra["contextual_capabilities"] = m.capabilities()
-                if (file.lang == "go" and m.signature_id == "framework.langchaingo") or (
-                    file.ext == ".cs"
-                    and m.signature_id == "framework.microsoft-extensions-ai"
-                    and not m.signal.agent_indicator
-                ):
-                    # These languages have narrow import/receiver proofs.
-                    # A package elsewhere in the project does not bind this
-                    # receiver; defining a function tool does not configure a
-                    # model-directed loop. Retain the lexical candidate only.
-                    # Function invocation middleware does configure that loop
-                    # and stays a corroborated lexical indicator.
-                    m.extra["verified_agent"] = False
-                    m.extra["source_capabilities"] = []
-            elif m.signature.category != "framework":
-                if m.signature_id == "protocol.mcp" and "mcp-server" in m.signal.capabilities:
-                    if m.line in construction_lines:
-                        continue  # the bound construction is the evidence of this line
-                    if (
-                        not m.signal.ambiguous
-                        and not mcp_server_imported
-                        and not _MCP_REGISTRATION_RE.search(m.value)
-                        and not any(pattern.search(m.value) for _, pattern in _MCP_TRANSPORTS)
-                    ):
-                        # ``FastMCP(`` or ``new McpServer(`` the binder did not
-                        # resolve, in a file that imports no MCP server module:
-                        # the class may be local. Evidence, but not a server.
-                        m.extra["mcp_construction_unbound"] = True
-                if m.signature_id in {
-                    "heuristic.tool-use",
-                    "heuristic.code-execution",
-                    "heuristic.llm-command-execution",
-                }:
-                    connected = _within(m.extra.get("start", -1), (*tool_regions, *tool_declarations))
-                    if not connected:
-                        # A helper/decorator elsewhere in the project does not
-                        # configure this agent. Keep it visible for review, but
-                        # it cannot add workload capabilities or confidence.
-                        m.extra["contextual_capabilities"] = m.capabilities()
-                if m.signature_id == "heuristic.tool-use" and any(
-                    start <= m.extra.get("start", -1) < end for start, end in genkit_spans
-                ):
-                    continue  # Genkit declarations/options alone do not establish model tool dispatch
-                if (
-                    m.signature_id in {"heuristic.tool-use", "heuristic.memory"}
-                    and re.match(r"(?:tools|checkpointer)\s*[=:]", m.value)
-                    and any(start <= m.extra.get("start", -1) < end for start, end in configured_spans)
-                ):
-                    # The parsed call owns these option values. A raw keyword
-                    # match must not turn empty, disabled or unknown options
-                    # into capabilities. Independent tool/memory calls remain.
-                    continue
-                if m.signature_id == "heuristic.tool-use" and re.fullmatch(
-                    r"tools\s*=\s*(?:None|False)\s*", m.value
-                ):
-                    continue  # explicit disabled options do not register tools
-                if m.signature_id == "heuristic.tool-use" and re.match(r"tools\s*[=:]", m.value):
-                    # A declaration outside a request is still only a lexical
-                    # option name. Bound configuration and registered tools
-                    # establish the workload capability from its actual value.
-                    m.extra["source_capabilities"] = []
-                if m.signature_id in {
-                    "protocol.openai-function-calling",
-                    "heuristic.function-call-branch",
-                    "heuristic.named-tool-lookup",
-                    "heuristic.function-call-result",
-                }:
-                    # Field/response names also occur with empty, disabled or
-                    # unknown tool settings. Bound requests and connected
-                    # dispatch own the observed capability; lexical protocol
-                    # syntax remains supporting, potential evidence.
-                    m.extra["source_capabilities"] = []
-                m.extra["verified_agent"] = False
-                if m.signature_id in {
-                    "heuristic.tool-use",
-                    "heuristic.code-execution",
-                    "heuristic.llm-command-execution",
-                }:
-                    bindings = {
-                        binding
-                        for start, end, binding in file.source_agent_regions
-                        if start <= m.extra.get("start", -1) < end
-                    }
-                    if bindings:
-                        m.extra["source_agent_bindings"] = sorted(bindings)
-                        if _within(m.extra.get("start", -1), file.project_tool_regions):
-                            # A construction left in the project may run this
-                            # tool too: its findings keep the capability as well.
-                            m.extra["source_agent_shared"] = True
-            elif (m.signature_id, id(m.signal), m.line) in bound_signals or (
-                _bundled_signature(m.signature) and not _within(m.extra.get("start", -1), unbound)
-            ):
-                continue  # import-bound calls establish the library
-            else:
-                # The bundled framework patterns are written for the import
-                # binder. A custom pack's pattern is plain lexical evidence,
-                # as in other languages, so a pack without a matching import
-                # still takes effect, corroborated at emit time. So is every
-                # framework pattern in source the binder could not read.
-                m.extra["lexical_source"] = file.lang
+        for m in filter_code_matches(
+            file,
+            code_matches,
+            file_uses_llm,
+            bound,
+            unbound=unbound,
+            mcp_server_imported=mcp_server_imported,
+        ):
             self._record_content(file, m, self._lazy_excerpt(file, m.line))
 
     def _register_mcp_tools(self, file: _SourceFile, ignored: list[tuple[int, int]]) -> None:
@@ -1781,48 +1440,7 @@ class FileScanner:
     def _record_mcp_server_constructions(
         self, file: _SourceFile, code_matches: list[Match], bound: list[Match]
     ) -> None:
-        """Remember where a source file constructs an MCP server, bounded per project.
-
-        Only recorded evidence counts (a lexical match the bound construction of
-        its line replaced is not listed twice), and only constructions: tool
-        registrations, transports and ``run`` calls carry the same capability but
-        describe the server, not where it is built. The ambiguous ``Server(``
-        pattern is listed only through its import binding, and a lexical
-        construction in a Python or JavaScript file without the SDK's server
-        import is not listed (see ``_record_code_matches``).
-        """
-        proj = file.proj
-        constructions: dict[tuple[int, str], Match] = {}
-        for m in (*bound, *code_matches):
-            if (
-                m.signature_id != "protocol.mcp"
-                or m.signal.type != "code"
-                or "mcp-server" not in m.signal.capabilities
-                or m.signal.ambiguous
-                or m.extra.get("mcp_construction_unbound")
-                or (m.signature_id, id(m.signal), m.value, file.rel, m.line) not in proj.seen
-            ):
-                continue
-            if "mcp_server_construction" not in m.extra and (
-                _MCP_REGISTRATION_RE.search(m.value)
-                or any(pattern.search(m.value) for _, pattern in _MCP_TRANSPORTS)
-            ):
-                continue
-            # The binder and the lexical pass observe one transport call alike.
-            constructions.setdefault((m.line or 0, m.value), m)
-        for (line, _), m in sorted(constructions.items()):
-            if len(proj.mcp_server_constructions) >= _MAX_MCP_SERVER_CONSTRUCTIONS:
-                proj.mcp_server_constructions_limited = True
-                return
-            proj.mcp_server_constructions.append(
-                {
-                    "file": file.rel,
-                    "line": line,
-                    "construct": m.value,
-                    "language": file.lang,
-                    "bound": "mcp_server_construction" in m.extra,
-                }
-            )
+        collect_mcp_server_constructions(file, code_matches, bound)
 
     def _scan_config(self, scan: _ScanState, file: _SourceFile, content_text: str) -> None:
         """Match recognized configuration shapes and collect the model nodes of exported workflows."""
@@ -1947,58 +1565,18 @@ class FileScanner:
         secrets_limited: dict[str, set[str]],
         image_scale: float = 1.0,
     ) -> None:
-        """Record a manifest artifact: an image, variable, credential, IaC type, model, action or module.
-
-        ``image_scale`` below 1.0 marks the file as a CI pipeline: its images
-        run jobs rather than deploy services, so each image match is scaled,
-        tagged ``ci_image`` (a mention that anchors no project finding) and
-        produces no infrastructure finding.
-        """
+        """Record a manifest artifact: an image, variable, credential, IaC type, model, action or module."""
         infra_names = infra_names if infra_names is not None else {}
         if art.kind == "image":
-            for m in self._image_matches(art):
-                m.line = art.line
-                if image_scale < 1.0:
-                    m.weight = m.weight * image_scale
-                    m.extra["ci_image"] = True
-                    self._record(proj, m, rel, f"image: {art.value}")
-                    continue
-                self._record(proj, m, rel, f"image: {art.value}")
-                infra_files.setdefault(rel, []).append((m, art.value, f"image: {art.value}"))
+            self._handle_image_artifact(proj, art, rel, infra_files, image_scale)
         elif art.kind in {"env", "secret_ref"}:
-            for m in self.index.match_env(art.value):
-                m.line = art.line
-                self._record(proj, m, rel, f"{art.kind}: {art.value}")
-            val = art.extra.get("value") if art.extra else None
-            if val and self.scan_secrets:
-                limited: set[str] = set()
-                for m in self.index.match_secrets(val, limited=limited, placeholder=placeholder_reason):
-                    m.line = art.line
-                    # Judge the matched credential, not the whole assignment:
-                    # a trailing comment must not hide a real key.
-                    reason = placeholder_reason(reported_credential(m))
-                    if reason:
-                        self._record_example_credential(proj, m, rel, reason)
-                        continue
-                    secret_hits.setdefault(rel, []).append((m, f"{art.value}={redact(m.value)}"))
-                    self._record(proj, m, rel, None)
-                self._record_secret_limit(secrets_limited, rel, limited)
+            self._handle_env_artifact(proj, art, rel, secret_hits, secrets_limited)
         elif art.kind == "iac":
-            for m in self.index.match_iac(art.value):
-                m.line = art.line
-                self._record(proj, m, rel, f"resource: {art.value}")
-                label = f"resource {art.value} {art.extra.get('name', '')}".strip()
-                if art.extra.get("display_name"):
-                    label += f" ({art.extra['display_name']})"
-                infra_files.setdefault(rel, []).append((m, art.value, label))
-                names = infra_names.setdefault(rel, [])
-                for n in (art.extra.get("display_name"), art.extra.get("name")):
-                    if n and n not in names:
-                        names.append(n)
+            self._handle_iac_artifact(proj, art, rel, infra_files, infra_names)
         elif art.kind == "model":
             for m in self.index.match_model(art.value):
                 m.line = art.line
-                m.extra["manifest_artifact"] = True  # a model the manifest selects, not a literal
+                m.extra["manifest_artifact"] = True
                 self._record(proj, m, rel, f"model: {art.value}")
         elif art.kind == "action":
             for m in self.index.match_code(f"uses: {art.value}"):
@@ -2010,66 +1588,74 @@ class FileScanner:
                 m.line = art.line
                 self._record(proj, m, rel, f"module: {art.value}")
 
+    def _handle_image_artifact(
+        self,
+        proj: _Project,
+        art: Artifact,
+        rel: str,
+        infra_files: dict[str, list[tuple[Match, str, str]]],
+        image_scale: float,
+    ) -> None:
+        for m in self._image_matches(art):
+            m.line = art.line
+            if image_scale < 1.0:
+                m.weight = m.weight * image_scale
+                m.extra["ci_image"] = True
+                self._record(proj, m, rel, f"image: {art.value}")
+                continue
+            self._record(proj, m, rel, f"image: {art.value}")
+            infra_files.setdefault(rel, []).append((m, art.value, f"image: {art.value}"))
+
+    def _handle_env_artifact(
+        self,
+        proj: _Project,
+        art: Artifact,
+        rel: str,
+        secret_hits: dict[str, list[tuple[Match, str]]],
+        secrets_limited: dict[str, set[str]],
+    ) -> None:
+        for m in self.index.match_env(art.value):
+            m.line = art.line
+            self._record(proj, m, rel, f"{art.kind}: {art.value}")
+        val = art.extra.get("value") if art.extra else None
+        if val and self.scan_secrets:
+            limited: set[str] = set()
+            for m in self.index.match_secrets(val, limited=limited, placeholder=placeholder_reason):
+                m.line = art.line
+                reason = placeholder_reason(reported_credential(m))
+                if reason:
+                    self._record_example_credential(proj, m, rel, reason)
+                    continue
+                secret_hits.setdefault(rel, []).append((m, f"{art.value}={redact(m.value)}"))
+                self._record(proj, m, rel, None)
+            self._record_secret_limit(secrets_limited, rel, limited)
+
+    def _handle_iac_artifact(
+        self,
+        proj: _Project,
+        art: Artifact,
+        rel: str,
+        infra_files: dict[str, list[tuple[Match, str, str]]],
+        infra_names: dict[str, list[str]],
+    ) -> None:
+        for m in self.index.match_iac(art.value):
+            m.line = art.line
+            self._record(proj, m, rel, f"resource: {art.value}")
+            label = f"resource {art.value} {art.extra.get('name', '')}".strip()
+            if art.extra.get("display_name"):
+                label += f" ({art.extra['display_name']})"
+            infra_files.setdefault(rel, []).append((m, art.value, label))
+            names = infra_names.setdefault(rel, [])
+            for n in (art.extra.get("display_name"), art.extra.get("name")):
+                if n and n not in names:
+                    names.append(n)
+
     def _image_matches(self, art: Artifact) -> list[Match]:
-        """An image identifies Kubernetes only inside a parsed workload PodSpec."""
-        return [
-            match
-            for match in self.index.match_image(art.value)
-            if match.signature_id != "cloud.kubernetes-agent-workloads"
-            or art.extra.get("kubernetes_workload") is True
-        ]
+        return image_matches_for_artifact(self.index, art)
 
     @staticmethod
     def _looks_like_mcp_config(rel: str, name: str, text: str, document: Any = None) -> bool:
-        """Whether a file is an MCP client or registry configuration; ``document`` is its parse if held."""
-        lower = name.lower()
-        # Cookiecutter template paths and compiled agentic-workflow lock files are
-        # not client configuration. Other GitHub Actions workflows are parsed for
-        # MCP servers embedded in step inputs (see _embedded_workflow_mcp).
-        if "{{" in rel or lower.endswith((".lock.yml", ".lock.yaml")):
-            return False
-        if lower == "server.json":
-            # A generic service can use this filename. The MCP registry format
-            # has a name and structured package or remote transport records.
-            if document is not None:
-                data = document
-            else:
-                try:
-                    data = _load_json_lenient(text)
-                except (ValueError, RecursionError):
-                    return False
-            if not isinstance(data, dict):
-                return False
-            explicit = data.get("mcpServers", data.get("mcp_servers"))
-            if isinstance(explicit, dict) and bool(explicit):
-                return True
-            if not isinstance(data.get("name"), str) or not data["name"].strip():
-                return False
-            packages = data.get("packages")
-            remotes = data.get("remotes")
-            return (
-                isinstance(packages, list)
-                and any(
-                    isinstance(p, dict)
-                    and isinstance(p.get("registryType"), str)
-                    and isinstance(p.get("identifier"), str)
-                    and p["identifier"].strip()
-                    for p in packages
-                )
-                or isinstance(remotes, list)
-                and any(
-                    isinstance(r, dict)
-                    and isinstance(r.get("url"), str)
-                    and r["url"].startswith(("https://", "http://"))
-                    and r.get("type") in {"streamable-http", "sse"}
-                    for r in remotes
-                )
-            )
-        if lower in _DEDICATED_MCP_CONFIG_NAMES:
-            return True
-        if lower in MCP_CONFIG_NAMES or rel.endswith(_MCP_STRUCTURE_SUFFIXES):
-            return _content_declares_mcp(rel, text, document)
-        return False
+        return looks_like_mcp_config(rel, name, text, document, yaml_check=_yaml_declares_mcp)
 
     def _note_ua_mentions(self, rel: str, hosts: list[str]) -> None:
         """Name the provider hosts a user-agent string mentioned; never drop them silently.
@@ -2110,23 +1696,7 @@ class FileScanner:
                         f"code.filesystem: {rel}: invalid agent definition YAML", reason="unparsed-input"
                     )
                     fm = {}
-            if isinstance(fm, dict):
-                fm = sanitize(fm)
-                for k in (
-                    "name",
-                    "description",
-                    "tools",
-                    "model",
-                    "permissionMode",
-                    "mode",
-                    "globs",
-                    "alwaysApply",
-                ):
-                    if k in fm:
-                        v = fm[k]
-                        info[k] = (
-                            truncate(sanitize_text(v), 200) if isinstance(v, str) else _clip(sanitize(v))
-                        )
+            populate_agent_definition_info(fm, info)
         return info
 
     def _scan_lockfile(self, scan: _ScanState, file: _SourceFile) -> None:
@@ -2354,92 +1924,3 @@ class FileScanner:
         if isinstance(document, dict | list):
             return self._looks_like_mcp_config(rel, name, text, document), document
         return _may_declare_mcp(text.encode("latin-1", "replace").lower()), None
-
-
-_WORKFLOW_FILE = re.compile(r"(?:^|/)\.github/workflows/[^/]+\.ya?ml$")
-
-
-def _yaml_declares_mcp(text: str) -> bool | None:
-    """Whether a YAML file's structure configures MCP servers; None when it cannot be read.
-
-    The text search for MCP keys also finds them inside string values: a
-    workflow step that writes an MCP configuration with a heredoc, a template
-    or a transcript. Read with the configuration loader, which accepts
-    non-string keys (a GitHub workflow's ``on:``), the structure decides; a
-    file this loader cannot read is decided by its keys (``_names_mcp_key``).
-    """
-    try:
-        data = strict_bounded_safe_load(text, require_string_keys=False)
-    except (ValueError, RecursionError, yaml.YAMLError):
-        return None
-    return _document_declares_mcp(data)
-
-
-def _mentions_mcp_keys(text: str) -> bool:
-    """Whether ``text`` names an MCP server table key anywhere: the cheap check that comes first.
-
-    Used when no parse of the file is held. Substring and anchored searches are
-    linear, so the whole (size-bounded) text is read rather than a prefix a server
-    can be pushed past. A hit is only a candidate: a YAML file's structure then
-    decides (``_yaml_declares_mcp``), and a file without a hit is never parsed for it.
-    """
-    return (
-        '"mcpServers"' in text
-        or '"mcp_servers"' in text
-        or "mcpServers:" in text
-        or "mcp_servers:" in text
-        or "[mcp_servers." in text
-        or re.search(r"(?m)^[ \t]*\[mcp_servers\][ \t]*(?:#.*)?$", text) is not None
-        or re.search(r"(?m)^[ \t]*mcp_servers\.[A-Za-z0-9_-]+[ \t]*=", text) is not None
-        or ('"mcp"' in text and '"servers"' in text)
-        or ("mcp:" in text and "servers:" in text)
-    )
-
-
-def _content_declares_mcp(rel: str, text: str, document: Any) -> bool:
-    """Whether a file the MCP parser decides by its content declares servers; ``document`` is its parse.
-
-    Decided from the parsed structure when it is held (JSON, TOML, and the YAML
-    every structured file is parsed into once): leading padding before the keys
-    then cannot hide a server table. A JSON object must be decided
-    structurally; a string search of a prefix could miss the keys. An array
-    declares servers only in a mapping it holds (``_document_declares_mcp``),
-    never in a transcript's ``mcp_servers`` status list. Past the walk's
-    bounds the text decides, by a key-shaped spelling only (``_names_mcp_key``):
-    an issue export quoting a client's configuration in a string is no MCP
-    configuration.
-
-    With no parse held (it failed, or the syntax was rejected) any spelling of
-    a key the client would read, quoted or escaped, keeps the file a candidate
-    (``_text_may_declare_mcp``), so its defect is recorded at full weight; a
-    YAML file's structure, parsed only now that the text names a key, then
-    decides, and one it cannot read is decided by its keys, as past the walk's
-    bounds (``_names_mcp_key``), so a Spring ``application.yml`` whose ``mcp``
-    section names no server table is ordinary configuration (``_scan_config``
-    warns of its syntax). Workflows keep the text search: their servers are
-    JSON strings in step inputs, which ``_embedded_workflow_mcp`` reads.
-    """
-    if _WORKFLOW_FILE.search(rel) is not None:
-        return _mentions_mcp_keys(text)
-    if document is not None:
-        declared = _document_declares_mcp(document)
-        return declared if declared is not None else _names_mcp_key(rel, text)
-    if not _text_may_declare_mcp(text):
-        return False
-    if rel.endswith(".json") and json_readings_declare_mcp(text) is False:
-        # JSON the integrity checks refused (a repeated key): no reading holds a table.
-        return False
-    if rel.endswith(_YAML_SUFFIXES):
-        declared = _yaml_declares_mcp(text)
-        return _names_mcp_key(rel, text) if declared is None else declared
-    return True
-
-
-def _text_may_declare_mcp(text: str) -> bool:
-    """``_may_declare_mcp`` of decoded text: its bytes lower-cased, without NUL characters."""
-    return _may_declare_mcp(text.replace("\x00", "").encode("utf-8", "replace").lower())
-
-
-def _blank(text: str) -> bool:
-    """Whether ``text`` holds nothing but JSON, YAML and TOML whitespace (and a byte-order mark)."""
-    return not text.strip(" \t\r\n\ufeff")

@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import ast
 from collections import Counter
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
+from typing import Any
 
 from shadowscan.connectors.code.provider_tools import python_provider_tool_literals
 from shadowscan.signatures.matcher import pattern_timeout
@@ -561,3 +562,115 @@ def python_tool_regions(
                 graph.entries.update(id(entry) for entry in tools.elts)
         escapes.extend(graph.escaped_regions())
     return regions
+
+
+_STORE_NODES = (
+    *_FUNCTIONS,
+    ast.ClassDef,
+    ast.Name,
+    ast.arg,
+    ast.Import,
+    ast.ImportFrom,
+    ast.ExceptHandler,
+    ast.MatchAs,
+    ast.MatchStar,
+    ast.MatchMapping,
+    ast.Global,
+    ast.Nonlocal,
+)
+_LEAF_AST_NODES = (
+    ast.Constant,
+    ast.expr_context,
+    ast.operator,
+    ast.unaryop,
+    ast.boolop,
+    ast.cmpop,
+    ast.alias,
+)
+_SKIP_VISIT_NODES = (*_LEAF_AST_NODES, ast.Name)
+_COMPREHENSION_NODES = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_LOCAL_BINDING_NODES = (
+    *_FUNCTIONS,
+    ast.ClassDef,
+    ast.Lambda,
+    *_COMPREHENSION_NODES,
+    ast.Name,
+    ast.ExceptHandler,
+    ast.MatchAs,
+    ast.MatchStar,
+    ast.MatchMapping,
+    ast.Import,
+    ast.ImportFrom,
+)
+
+
+def _site_names_for_node(item: ast.AST) -> tuple[list[str], bool]:
+    if isinstance(item, ast.Name):
+        return ([item.id], False) if isinstance(item.ctx, (ast.Store, ast.Del)) else ([], False)
+    if isinstance(item, (*_FUNCTIONS, ast.ClassDef)):
+        return [item.name], False
+    if isinstance(item, (ast.Import, ast.ImportFrom)):
+        star = any(alias.name == "*" for alias in item.names)
+        return [alias.asname or alias.name.split(".")[0] for alias in item.names], star
+    if isinstance(item, ast.arg):
+        return [item.arg], False
+    if isinstance(item, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and item.name:
+        return [item.name], False
+    if isinstance(item, ast.MatchMapping) and item.rest:
+        return [item.rest], False
+    if isinstance(item, (ast.Global, ast.Nonlocal)):
+        return list(item.names), False
+    return [], False
+
+
+def module_binding_sites(node: ast.Module) -> tuple[dict[str, list[tuple[int, int]]], bool]:
+    """Collect ``(lineno, col_offset)`` binding sites across ``node`` and whether ``*`` is imported."""
+    sites: dict[str, list[tuple[int, int]]] = {}
+    star = False
+    for item in ast.walk(node):
+        if not isinstance(item, _STORE_NODES):
+            continue
+        names, has_star = _site_names_for_node(item)
+        star = star or has_star
+        for name in names:
+            sites.setdefault(name, []).append((item.lineno, item.col_offset))
+    return sites, star
+
+
+def _record_local_binding(item: ast.AST, locals_: dict[str, Any]) -> bool:
+    """Record local name bindings on ``item``; return ``True`` when children should not be descended."""
+    if isinstance(item, (*_FUNCTIONS, ast.ClassDef)):
+        locals_[item.name] = None
+        return True
+    if isinstance(item, ast.Lambda):
+        return True
+    if isinstance(item, _COMPREHENSION_NODES):
+        for expression in ast.walk(item):
+            if isinstance(expression, ast.NamedExpr) and isinstance(expression.target, ast.Name):
+                locals_[expression.target.id] = None
+        return True
+    if isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
+        locals_[item.id] = None
+    elif isinstance(item, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and item.name:
+        locals_[item.name] = None
+    elif isinstance(item, ast.MatchMapping) and item.rest:
+        locals_[item.rest] = None
+    elif isinstance(item, (ast.Import, ast.ImportFrom)):
+        for alias in item.names:
+            locals_[alias.asname or alias.name.split(".")[0]] = None
+    return False
+
+
+def collect_function_locals(body: Sequence[ast.AST], locals_: dict[str, Any]) -> None:
+    """Populate ``locals_`` with names bound directly inside a function or lambda ``body``."""
+    pending = list(body)
+    append = pending.append
+    while pending:
+        item = pending.pop()
+        if isinstance(item, _LEAF_AST_NODES):
+            continue
+        if isinstance(item, _LOCAL_BINDING_NODES) and _record_local_binding(item, locals_):
+            continue
+        for child in ast.iter_child_nodes(item):
+            if not isinstance(child, _LEAF_AST_NODES):
+                append(child)
