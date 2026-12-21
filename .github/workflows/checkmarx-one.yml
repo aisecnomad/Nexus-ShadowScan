@@ -41,7 +41,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Checkmarx One scan
-        uses: checkmarx/ast-github-action@9c1bfed80f9bd77c29c1f1b5847734f25be30bfc # 2.3.48
+        uses: checkmarx/ast-github-action@35c983073232cb7a26d19c5c9726a75b35c964e6 # 2.3.49
         with:
           base_uri: ${{ vars.CX_BASE_URI }}
           cx_client_id: ${{ secrets.CX_CLIENT_ID }}
@@ -55,6 +55,6 @@ jobs:
           github_token: ""
           pr_number: ""
       - name: Upload SARIF file
-        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: cx_result.sarif
