@@ -12,7 +12,7 @@ import tokenize
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import PurePath
-from typing import Any
+from typing import Any, overload
 
 from shadowscan.utils.files import NotRegularFileError, open_confined_file
 from shadowscan.utils.redaction import credential_id
@@ -675,6 +675,18 @@ def _go_or_rfc2822_time(s: str) -> datetime | None:
     except (TypeError, ValueError, IndexError, OverflowError):
         return None
     return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+@overload
+def to_iso(dt: datetime) -> str: ...
+
+
+@overload
+def to_iso(dt: None) -> None: ...
+
+
+@overload
+def to_iso(dt: datetime | None) -> str | None: ...
 
 
 def to_iso(dt: datetime | None) -> str | None:
