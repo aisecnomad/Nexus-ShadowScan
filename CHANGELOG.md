@@ -31,8 +31,9 @@ explain operator migrations. Earlier per-change entries are preserved in the
   `#!` hashbang handling across JavaScript, TypeScript, Rust, C#, Scala, Kotlin,
   Swift and Dart.
 - `tools/lockfiles.py` (`make lockfiles`, also wired pre-install into CI) adds
-  cross-lock version, specifier, pre-commit hook and SHA-256 digest parity
-  verification alongside header-preserving `refresh`, `tools/fuzz/harness.py`
+  shared pin, direct requirement, pre-commit hook and SHA-256 coverage checks.
+  Refresh validates the staged locks before replacing any files.
+  `tools/fuzz/harness.py`
   uses a direct `import atheris` for static OpenSSF Scorecard fuzzing detection,
   and `[tool.codespell]` in `pyproject.toml` lists the IPython `%whos` magic and
   the misspelled test path `exprots`.
