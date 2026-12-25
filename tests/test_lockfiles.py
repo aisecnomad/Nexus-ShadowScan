@@ -214,12 +214,31 @@ def test_ci_refresh_heals_drift_with_reviewed_resolver(
     assert lock.read_text() == expected
 
 
-@pytest.mark.parametrize("entry", ["unexpected>=1", "skipped==1 --hash=sha256:short"])
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "unexpected>=1",
+        "skipped==1 --hash=sha256:short",
+        f"wildcard==1.* --hash=sha256:{_SHA}",
+        f"comment==1 # --hash=sha256:{_SHA}",
+        f"suffix==1 --hash=sha256:{_SHA}.oops",
+        f"partial==1 --hash=sha256:{_SHA} \\",
+        f"extra==1 --hash=sha256:{_SHA} --no-index",
+    ],
+)
 def test_noncomment_lock_rows_need_exact_pins_and_hashes(tmp_path: Path, entry: str) -> None:
     _write_minimal_repo(tmp_path)
     with (tmp_path / "requirements.lock").open("a") as stream:
         stream.write(entry + "\n")
     assert lockfiles.check_lockfiles(tmp_path)
+
+
+def test_lock_hash_tokens_allow_markers_and_multiple_artifacts(tmp_path: Path) -> None:
+    lock = tmp_path / "requirements.lock"
+    lock.write_text(
+        f"demo==1.2.post0 ; sys_platform == 'linux' \\\n    --hash=sha256:{_SHA} --hash=sha256:{'b' * 64}\n"
+    )
+    assert lockfiles.parse_lockfile(lock)["demo"].hashes == 2
 
 
 def test_missing_hook_metadata_cannot_silently_disable_parity(tmp_path: Path) -> None:

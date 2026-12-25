@@ -37,9 +37,9 @@ COMBINED_LOCKS: Final[tuple[str, ...]] = (
     "requirements-docs.lock",
 )
 
-_PIN_RE: Final = re.compile(r"^([A-Za-z0-9_.-]+)==([^\s;\\]+)")
-_CONSTRAINT_RE: Final = re.compile(r"^([A-Za-z0-9_.-]+)==([^\s;]+)(?:\s*;.*)?$")
-_HASH_RE: Final = re.compile(r"--hash=sha256:[0-9a-f]{64}\b")
+_PIN_RE: Final = re.compile(r"([A-Za-z0-9_.-]+)==([A-Za-z0-9.+!-]+)")
+_CONSTRAINT_RE: Final = re.compile(_PIN_RE.pattern + r"(?:\s*;[^#\\]+)?")
+_HASH_RE: Final = re.compile(r"--hash=sha256:[0-9a-f]{64}")
 _REQ_SPLIT_RE: Final = re.compile(r"^([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?\s*(.*)$")
 _RELEASE_RE: Final = re.compile(r"[0-9]+(?:\.[0-9]+)*")
 _BOUND_RE: Final = re.compile(r"(>=|<=|==|!=|<|>)\s*([0-9]+(?:\.[0-9]+)*)")
@@ -109,23 +109,28 @@ def parse_lockfile(path: Path) -> dict[str, LockEntry]:
     idx = 0
     while idx < len(lines):
         line = lines[idx]
-        match = _PIN_RE.match(line)
-        if match is None:
-            if line.strip() and not line.lstrip().startswith("#"):
-                raise ValueError(f"{path.name}:{idx + 1}: expected an exact pin with SHA-256 hashes")
+        if not line.strip() or line.lstrip().startswith("#"):
             idx += 1
             continue
-        raw_name, version = match.group(1), match.group(2)
-        block_lines = [line]
-        while block_lines[-1].rstrip().endswith("\\") and idx + 1 < len(lines):
+        start = idx + 1
+        block_lines = []
+        while lines[idx].endswith("\\"):
+            block_lines.append(lines[idx][:-1])
             idx += 1
-            block_lines.append(lines[idx])
-        block = "\n".join(block_lines)
+            if idx == len(lines):
+                raise ValueError(f"{path.name}:{start}: unfinished line continuation")
+        block_lines.append(lines[idx])
+        # Only standalone options count. A digest inside a comment or a
+        # malformed token does not make the requirement hash-locked.
+        pin, *options = re.split(r"(?<!\s)\s+(?=--)", "".join(block_lines).rstrip())
+        match = _CONSTRAINT_RE.fullmatch(pin)
+        if match is None:
+            raise ValueError(f"{path.name}:{start}: expected an exact pin with SHA-256 hashes")
+        raw_name, version = match.groups()
         norm = normalize_package_name(raw_name)
-        digest_count = len(_HASH_RE.findall(block))
-        if not digest_count:
+        if not options:
             raise ValueError(f"{path.name}: missing --hash=sha256 digests for {norm}")
-        if digest_count != block.count("--hash"):
+        if not all(_HASH_RE.fullmatch(option) for option in options):
             raise ValueError(f"{path.name}: malformed hash for {norm}")
         prev = entries.get(norm)
         if prev is not None and prev.version != version:
@@ -135,7 +140,7 @@ def parse_lockfile(path: Path) -> dict[str, LockEntry]:
         entries[norm] = LockEntry(
             name=raw_name,
             version=version,
-            hashes=digest_count + (prev.hashes if prev is not None else 0),
+            hashes=len(options) + (prev.hashes if prev is not None else 0),
         )
         idx += 1
     return entries
@@ -147,7 +152,7 @@ def parse_constraints(path: Path) -> dict[str, str]:
         stripped = line.strip()
         if not stripped or stripped.startswith("#"):
             continue
-        match = _CONSTRAINT_RE.match(stripped)
+        match = _CONSTRAINT_RE.fullmatch(stripped)
         if match is None or normalize_package_name(match.group(1)) in constraints:
             raise ValueError(f"{path.name}: expected unique exact pins")
         constraints[normalize_package_name(match.group(1))] = match.group(2)
@@ -176,7 +181,7 @@ def _check_build_and_constraints(
     build_requires = pyproject.get("build-system", {}).get("requires", [])
     build_lock = locks["requirements-build.lock"]
     for req in build_requires:
-        match = _PIN_RE.match(req.strip())
+        match = _PIN_RE.fullmatch(req.strip())
         if match is None:
             errors.append(f"pyproject.toml [build-system].requires entry {req!r} is not an exact == pin")
             continue
