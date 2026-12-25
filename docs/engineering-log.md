@@ -16,11 +16,11 @@ Counts and figures quoted in an entry are those of its date.
 ### Polyglot lexer hardening and ADR-004 Option C `tree-sitter` differential oracle (December 13)
 
 - **Module split and lexer complexity.** `connectors/code/source_ranges.py`
-  splits into `source_ranges.py` (`1,136` lines; Python and
+  splits into `source_ranges.py` (`1,115` lines; Python and
   JavaScript/TypeScript/JSX lexing, with `_legacy_fstring_ranges` at `35` and
   `_JavaScriptLexer._code` at `34` decomposed to or below `C901=15` and
   `_javascript_regex_end` scanning plain runs via `_JS_REGEX_SPECIAL`) and
-  `source_lexer.py` (`1,118` lines; polyglot `_SourceLexer`, every function at or
+  `source_lexer.py` (`1,183` lines; polyglot `_SourceLexer`, every function at or
   below `C901=15`).
 - **Dialect hardening across five language families:**
   - **C# 11+:** raw string literals with `k >= 3` quotes (`"""..."""`,
@@ -41,7 +41,9 @@ Counts and figures quoted in an entry are those of its date.
     `[/]` character classes, `def /` and `:/` exclusions, `$'` / `$"` / `` $` ``
     / `$/` globals, `?c` character literals, and bounded dual-reading
     `_common_spans` resolution for ambiguous `ident /.../` slashes so executable
-    code between two divisions is never hidden.
+    code between two divisions stays visible. Ruby regex lookahead now has
+    the same per-file work limit as JavaScript. Overlapping probes that
+    exhaust it mark the scan incomplete.
   - **PHP and leading shebangs:** PHP double-quoted `{$expr}` curly
     interpolations now unmask executable calls while keeping plain JSON braces
     masked, and leading `#!` hashbang/shebang lines at byte 0 (or after a UTF-8

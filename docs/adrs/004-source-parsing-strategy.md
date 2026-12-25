@@ -101,7 +101,7 @@ native extensions to the runtime wheel or container image).
 In the same change, `connectors/code/source_ranges.py` was split into
 `source_ranges.py` (Python and JavaScript/TypeScript/JSX) and
 `source_lexer.py` (polyglot `_SourceLexer`, with every function at or below
-cyclomatic complexity 15 and both modules under 1,150 lines), closing dialect
+cyclomatic complexity 15 and both modules under 1,200 lines), closing dialect
 gaps in C# 11+ raw and multi-dollar interpolated strings, Scala string
 interpolators and single-quote disambiguation, Ruby percent/regex/character
 literals and fail-closed division-vs-regex resolution, and PHP curly string
