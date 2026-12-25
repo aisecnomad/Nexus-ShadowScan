@@ -685,10 +685,8 @@ def _scope_digest(report: dict[str, Any]) -> str | None:
     return digest if isinstance(digest, str) and _DIGEST.fullmatch(digest) else None
 
 
-def _findings(
-    report: dict[str, Any], *, states: dict[str, dict[str, Any]] | None = None
-) -> dict[str, dict[str, Any]]:
-    """Validate every record. Retain derived state only when a comparison will use it."""
+def _index_findings(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Check identifiers and required fields. Callers must validate each security state."""
     records = report.get("findings")
     if not isinstance(records, list):
         raise ValueError("report findings must be an array")
@@ -710,20 +708,36 @@ def _findings(
         identifier = record["id"]
         if identifier in result:
             raise ValueError("report has duplicate finding ids")
-        # Validate new and missing observations as well as shared identities.
-        # Malformed records must never be represented as successfully resolved.
-        state = _substantive_state(record)
-        if states is not None:
-            states[identifier] = state
         result[identifier] = record
     return result
 
 
-def _findings_with_states(
-    report: dict[str, Any],
-) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
-    states: dict[str, dict[str, Any]] = {}
-    return _findings(report, states=states), states
+def _findings(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Index and validate every record without retaining its derived security state."""
+    records = _index_findings(report)
+    for record in records.values():
+        _substantive_state(record)
+    return records
+
+
+def _comparison_inputs(
+    baseline: dict[str, Any], current: dict[str, Any]
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], list[str]]:
+    """Validate every finding, retaining only the identifiers whose security state changed.
+
+    Compare each shared pair as we validate it. Only changes require another pass
+    to classify drift, so unchanged reports never retain a second copy of their state.
+    """
+    b, c = _index_findings(baseline), _index_findings(current)
+    changed = []
+    for identifier, record in b.items():
+        before = _substantive_state(record)
+        if identifier in c and before != _substantive_state(c[identifier]):
+            changed.append(identifier)
+    for identifier, record in c.items():
+        if identifier not in b:
+            _substantive_state(record)
+    return b, c, sorted(changed)
 
 
 _AUTONOMY_STATE_KEYS: tuple[tuple[str, str], ...] = tuple(
@@ -1105,7 +1119,7 @@ def compare_reports(
     """
     if not isinstance(baseline, dict) or not isinstance(current, dict):
         raise ValueError("reports must be JSON objects")
-    (b, states_b), (c, states_c) = _findings_with_states(baseline), _findings_with_states(current)
+    b, c, changed = _comparison_inputs(baseline, current)
     # Validate and sanitize every imported record before publishing anything,
     # including shared records with no substantive change. Schema keys and
     # verified generated identities stay under the model's protection.
@@ -1115,19 +1129,18 @@ def compare_reports(
     reasons, local_b, local_c = _comparison_reasons(baseline, current, b, c, max_baseline_age_days, moment)
     missing = [public_b[i] for i in sorted(b.keys() - c.keys() - set(local_b))]
     changes = []
-    for identifier in sorted(b.keys() & c.keys()):
-        before, after = states_b[identifier], states_c[identifier]
+    for identifier in changed:
+        before, after = _substantive_state(b[identifier]), _substantive_state(c[identifier])
         fields = sorted(key for key in before if before[key] != after[key])
-        if fields:
-            shown = _substantive_state(public_b[identifier]), _substantive_state(public_c[identifier])
-            changes.append(
-                {
-                    "before": public_b[identifier],
-                    "after": public_c[identifier],
-                    "changed_fields": fields,
-                    "drift": _drift(before, after, *shown),
-                }
-            )
+        shown = _substantive_state(public_b[identifier]), _substantive_state(public_c[identifier])
+        changes.append(
+            {
+                "before": public_b[identifier],
+                "after": public_c[identifier],
+                "changed_fields": fields,
+                "drift": _drift(before, after, *shown),
+            }
+        )
     new = [public_c[i] for i in sorted(c.keys() - b.keys() - set(local_c))]
     resolved = [] if reasons else missing
     drift_summary, adverse = _drift_totals(new, resolved, changes, reasons)
@@ -1167,18 +1180,17 @@ def drift_counts(
     """
     if not isinstance(baseline, dict) or not isinstance(current, dict):
         raise ValueError("reports must be JSON objects")
-    (b, states_b), (c, states_c) = _findings_with_states(baseline), _findings_with_states(current)
+    b, c, changed = _comparison_inputs(baseline, current)
     reasons, local_b, local_c = _comparison_reasons(
         baseline, current, b, c, max_baseline_age_days, now or _utcnow()
     )
     missing = sorted(b.keys() - c.keys() - set(local_b))
     new = sorted(c.keys() - b.keys() - set(local_c))
     changes = []
-    for identifier in sorted(b.keys() & c.keys()):
-        before, after = states_b[identifier], states_c[identifier]
-        if before != after:
-            # Directions and adversity come from the observed states; no value is shown.
-            changes.append({"drift": _drift(before, after, before, after)})
+    for identifier in changed:
+        before, after = _substantive_state(b[identifier]), _substantive_state(c[identifier])
+        # Directions and adversity come from the observed states; no value is shown.
+        changes.append({"drift": _drift(before, after, before, after)})
     resolved = [] if reasons else missing
     drift_summary, adverse = _drift_totals(new, resolved, changes, reasons)
     return {

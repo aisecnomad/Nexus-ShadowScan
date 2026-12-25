@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import ast
+import gc
 import time
+import weakref
 
 import pytest
 
@@ -10,6 +13,22 @@ from shadowscan.connectors.code import source_semantics
 from shadowscan.connectors.code.source_semantics import SourceBudgetExceeded
 from shadowscan.models import Kind
 from shadowscan.signatures.matcher import MatchTimeoutError
+
+
+def test_dispatch_cache_releases_binder_and_source_without_cyclic_gc():
+    source = "import math\nmath.sqrt(4)\n"
+    binder = source_semantics._PythonBindings(source)
+    binder.visit(ast.parse(source))
+    reference = weakref.ref(binder)
+    # A cached bound method retains the whole input until cyclic GC runs.
+    was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        del binder
+        assert reference() is None
+    finally:
+        if was_enabled:
+            gc.enable()
 
 
 def _scan(tmp_path, run_connector, source, suffix=".py"):

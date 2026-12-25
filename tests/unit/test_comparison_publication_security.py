@@ -382,3 +382,33 @@ def test_digest_loader_validates_every_finding_without_retaining_comparison_stat
     path.write_text(json.dumps(report), encoding="utf-8")
     with pytest.raises(ValueError, match="attributes"):
         comparison.load_report_with_digest(path)
+
+
+@pytest.mark.parametrize("counts_only", [False, True])
+def test_comparison_validates_unmatched_records_and_releases_unchanged_states(monkeypatch, counts_only):
+    import weakref
+
+    from shadowscan import comparison
+
+    compare = comparison.drift_counts if counts_only else comparison.compare_reports
+    before = _report("before", "one", "two", "three")
+    after = _report("one", "two", "three", "after")
+    original = comparison._substantive_state
+    live = weakref.WeakValueDictionary()
+
+    class State(dict):
+        pass
+
+    def tracked(finding):
+        state = State(original(finding))
+        live[id(state)] = state
+        assert len(live) <= 4  # at most one pair plus the previous loop iteration
+        return state
+
+    monkeypatch.setattr(comparison, "_substantive_state", tracked)
+    assert compare(before, after)["comparable"] is True
+    for record in (before["findings"][0], after["findings"][-1]):
+        record["permissions"] = None
+        with pytest.raises(ValueError, match="attributes"):
+            compare(before, after)
+        record["permissions"] = []

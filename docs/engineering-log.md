@@ -66,10 +66,11 @@ Counts and figures quoted in an entry are those of its date.
   `_TRIGGER_SPAN` regex scan), `utils/safe_json.py::_unique_object`
   (`dict(pairs)` length check before building the duplicate-key diagnostic), and
   `comparison.py` (`_nests_deeper_than` empty-container skip, `_substantive_state`
-  empty-list checks and `_findings_with_states` single-pass reuse across
-  `compare_reports` and `drift_counts`). Report loading still validates each
-  record and discards its intermediate state. Workflow analysis checks the
-  node limit before traversing a named provider's list.
+  empty-list checks and `_comparison_inputs` pairwise validation across
+  `compare_reports` and `drift_counts`). Loading and comparison discard
+  intermediate state. Only changed pairs need another pass to classify drift.
+  Workflow analysis checks the node limit before traversing a named
+  provider's list.
 
 ### Polyglot lexer hardening and ADR-004 Option C `tree-sitter` differential oracle (December 13)
 

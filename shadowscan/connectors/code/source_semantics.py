@@ -342,7 +342,8 @@ class _PythonBindings(ast.NodeVisitor):
         # must resolve the argument supplied by every direct call site.
         self.helper_parameters = helper_parameters or {}
         self.provider_helpers = ProviderHelperBindings(pattern_timeout)
-        self._dispatch: dict[type[ast.AST], Callable[[ast.AST], Any]] = {}
+        # Cache unbound functions so the cache cannot keep this visitor and its source alive.
+        self._dispatch: dict[type[ast.AST], Callable[[_PythonBindings, ast.AST], Any]] = {}
 
     def visit(self, node: ast.AST) -> Any:
         self._visited += 1
@@ -355,10 +356,10 @@ class _PythonBindings(ast.NodeVisitor):
             return None
         cls = type(node)
         if (handler := self._dispatch.get(cls)) is None:
-            handler = self._dispatch.setdefault(
-                cls, getattr(self, f"visit_{cls.__name__}", self.generic_visit)
+            handler = self._dispatch[cls] = getattr(
+                type(self), f"visit_{cls.__name__}", type(self).generic_visit
             )
-        return handler(node)
+        return handler(self, node)
 
     def _visit_block(self, statements: Sequence[ast.AST]) -> bool:
         """Visit a syntactic suite until an explicit, unconditional transfer.
