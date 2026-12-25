@@ -111,6 +111,22 @@ def test_failed_file_output_never_falls_back_to_the_table(tmp_path, monkeypatch,
     assert "could not write report" in result.stderr
 
 
+@pytest.mark.parametrize("command", ["code", "scan", "merge"])
+def test_report_option_rejects_a_directory_without_disclosing_its_name(tmp_path, command):
+    source = tmp_path / "source.json"
+    source.write_text("{}")
+    destination = tmp_path / "PrivateDestination"
+    destination.mkdir()
+    args = {
+        "code": ["code", str(tmp_path)],
+        "scan": ["scan", "-c", str(source), "--production", "--expect-connector", "code.filesystem"],
+        "merge": ["merge", str(source)],
+    }
+    run = CliRunner().invoke(main, [*args[command], "-o", str(destination)])
+    assert run.exit_code == 1 and "--output" in run.stderr
+    assert not run.stdout and destination.name not in run.stderr
+
+
 @pytest.mark.parametrize("fmt", ["table", "markdown"])
 def test_connector_prefix_is_not_repeated_in_reports(tmp_path, fmt):
     config = tmp_path / "scan.yaml"

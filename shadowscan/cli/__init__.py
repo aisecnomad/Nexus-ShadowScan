@@ -495,6 +495,15 @@ security_options = [
 ]
 
 
+class _ReportOutputPath(click.Path):
+    """Keep the report destination private even when Click rejects the option."""
+
+    def fail(
+        self, message: str, param: click.Parameter | None = None, ctx: click.Context | None = None
+    ) -> NoReturn:
+        raise click.BadParameter("provide an accessible file path for the report", ctx=ctx, param=param)
+
+
 # Incremental state, report output, inventory, signature and gating options.
 report_options = [
     click.option(
@@ -519,7 +528,7 @@ report_options = [
     click.option(
         "--output",
         "-o",
-        type=click.Path(dir_okay=False),
+        type=_ReportOutputPath(dir_okay=False),
         help="write the report only to a file (table format saves full JSON)",
     ),
     click.option(
