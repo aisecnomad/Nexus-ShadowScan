@@ -16,13 +16,34 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-_WHEEL = re.compile(r"nexusshadowscan-([0-9]+\.[0-9]+\.[0-9]+(?:(?:a|b|rc)[0-9]+)?)-py3-none-any\.whl")
+_VERSION = r"[0-9]+\.[0-9]+\.[0-9]+(?:(?:a|b|rc)[0-9]+)?"
+RELEASE_WHEEL = re.compile(rf"nexusshadowscan-({_VERSION})-py3-none-any\.whl")
+RELEASE_SDIST = re.compile(rf"nexusshadowscan-({_VERSION})\.tar\.gz")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 
 def _gh(*args: str) -> str:
     return subprocess.run(["gh", *args], check=True, capture_output=True, text=True, timeout=180).stdout
+
+
+def attestation_identity(repository: str, commit: str) -> list[str]:
+    """Require the same certificate claims for operators and release attachments."""
+    if not _REPOSITORY.fullmatch(repository) or not _SHA.fullmatch(commit) or commit == "0" * 40:
+        raise ValueError("invalid expected source identity")
+    return [
+        "--repo",
+        repository,
+        "--signer-workflow",
+        f"{repository}/.github/workflows/release.yml",
+        "--source-ref",
+        "refs/heads/main",
+        "--source-digest",
+        commit,
+        "--signer-digest",
+        commit,
+        "--deny-self-hosted-runners",
+    ]
 
 
 def _file(path: Path) -> Path:
@@ -75,8 +96,7 @@ def _candidate_hashes(directory: Path) -> dict[str, str]:
 
 def verified_assets(directory: Path, *, repository: str, commit: str, run_id: str) -> tuple[str, list[Path]]:
     """Verify hashes and signatures before any release mutation."""
-    if not _REPOSITORY.fullmatch(repository) or not _SHA.fullmatch(commit):
-        raise ValueError("invalid expected source identity")
+    identity = attestation_identity(repository, commit)
     if not re.fullmatch(r"[1-9][0-9]*", run_id):
         raise ValueError("invalid expected workflow run")
     if directory.is_symlink() or not directory.is_dir():
@@ -88,7 +108,7 @@ def verified_assets(directory: Path, *, repository: str, commit: str, run_id: st
     hashes = _candidate_hashes(directory)
     wheels = [name for name in hashes if name.endswith(".whl")]
     sdists = [name for name in hashes if name.endswith(".tar.gz")]
-    if len(wheels) != 1 or (match := _WHEEL.fullmatch(wheels[0])) is None:
+    if len(wheels) != 1 or (match := RELEASE_WHEEL.fullmatch(wheels[0])) is None:
         raise ValueError("expected one universal release wheel")
     version = match[1]
     if sdists != [f"nexusshadowscan-{version}.tar.gz"]:
@@ -105,19 +125,6 @@ def verified_assets(directory: Path, *, repository: str, commit: str, run_id: st
         raise ValueError("candidate came from another workflow run")
     # Cryptographically bind the digest list, package bytes and SBOM. These
     # flags check certificate claims, rather than trusting decoded JSON.
-    identity = [
-        "--repo",
-        repository,
-        "--signer-workflow",
-        f"{repository}/.github/workflows/release.yml",
-        "--source-ref",
-        "refs/heads/main",
-        "--source-digest",
-        commit,
-        "--signer-digest",
-        commit,
-        "--deny-self-hosted-runners",
-    ]
     provenance = _file(bundles / "provenance.sigstore.json")
     sbom = _file(bundles / "sbom.sigstore.json")
     package_paths = [directory / wheels[0], directory / sdists[0]]

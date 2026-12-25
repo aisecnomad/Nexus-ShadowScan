@@ -11,6 +11,8 @@ import pytest
 from click.testing import CliRunner
 
 from shadowscan.cli import main
+from shadowscan.engine import Engine
+from shadowscan.models import Evidence, ScanResult, ScanStats
 
 QUICKSTART = Path(__file__).parents[2] / "docs" / "getting-started" / "quickstart.md"
 
@@ -61,17 +63,52 @@ def test_unknown_connector_reason_is_not_a_quoted_keyerror(tmp_path):
     assert "KeyError" not in error and '"' not in error[:40]
 
 
-def test_output_file_with_table_format_says_it_is_json(tmp_path):
-    source = tmp_path / "src"
-    source.mkdir()
-    out = tmp_path / "report.table"
+@pytest.mark.parametrize(
+    ("options", "exit_code"),
+    [([], 0), (["--format", "table", "--fail-on", "info"], 2), (["--fail-on", "info"], 3)],
+)
+def test_table_file_keeps_findings_and_diagnostics_out_of_logs(
+    tmp_path, monkeypatch, make_finding, options, exit_code
+):
+    findings = [
+        make_finding(
+            title="PrivateTitle",
+            resource="PrivateResource",
+            owner="PrivateOwner",
+            evidence=[Evidence(signal="test", description="PrivateEvidence")],
+        ),
+        make_finding(resource="PrivateSecond"),
+    ]
+    stats = ScanStats("code.filesystem", "now", findings=2, warnings=["PrivateWarning"])
+    if exit_code == 3:
+        stats.incomplete = True
+        stats.errors = ["PrivateError"]
+        stats.incomplete_reasons = {"timeout": 1}
+    report = ScanResult(findings=findings, stats=[stats])
+    monkeypatch.setattr(Engine, "run", lambda self, **kwargs: report)
+    out = tmp_path / "PrivateDestination.json"
+    args = ["-v", "code", str(tmp_path), "--max-rows", "1", *options, "-o", str(out)]
+    result = CliRunner().invoke(main, args)
 
-    result = CliRunner().invoke(main, ["code", str(source), "-o", str(out)])
+    assert result.exit_code == exit_code, result.output
+    assert result.stdout == ""
+    assert "Private" not in result.stderr
+    assert "table format saves JSON" in _flat(result.stderr)
+    if exit_code == 3:
+        assert "scan incomplete (exit 3): timeout 1" in _flat(result.stderr)
+    assert json.loads(out.read_text(encoding="utf-8")) == report.to_dict()
+    assert out.stat().st_mode & 0o777 == 0o600
 
-    assert result.exit_code == 0, result.output
-    assert json.loads(out.read_text(encoding="utf-8"))["summary"]
-    text = _flat(result.output)
-    assert "wrote json report to" in text and "table format saves JSON" in text
+
+@pytest.mark.parametrize("destination", ["", "PrivateDirectory/report.json"])
+def test_failed_file_output_never_falls_back_to_the_table(tmp_path, monkeypatch, destination):
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(main, ["code", ".", "--output", destination])
+
+    assert result.exit_code == 1, result.output
+    assert result.stdout == ""
+    assert "PrivateDirectory" not in result.stderr
+    assert "could not write report" in result.stderr
 
 
 @pytest.mark.parametrize("fmt", ["table", "markdown"])

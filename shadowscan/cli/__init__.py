@@ -122,35 +122,39 @@ def _emit(
     verbose: bool,
     max_rows: int | None,
     index: SignatureIndex | None = None,
+    *,
+    exclusive: bool = False,
 ) -> None:
-    if fmt == "table" and not output:
+    # A file is the sole report destination, even in verbose mode. Only an
+    # omitted --output selects stdout. An empty path must fail the write.
+    if fmt == "table" and output is None:
         try:
             print_table(result, console=console, verbose=verbose, max_rows=max_rows)
         except (OverflowError, RecursionError, TypeError, ValueError):
             raise click.ClickException("could not render report; result data is invalid") from None
         return
+    report_format = "json" if fmt == "table" else fmt
     try:
-        text = render(result, "json" if fmt == "table" else fmt, index)
+        text = render(result, report_format, index)
     except (OverflowError, RecursionError, TypeError, ValueError):
         # Reporter exceptions can contain attacker-controlled values. Invalid
         # plugin output (including NaN/Infinity) must fail before stdout or an
         # existing report receives any partial, non-standard serialization.
         raise click.ClickException("could not render report; result data is invalid") from None
-    if output:
+    if output is not None:
         try:
-            write_private_text(output, text)
+            if exclusive:
+                write_private_text(output, text, exclusive=True)
+            else:
+                write_private_text(output, text)
         except (OSError, ValueError):
             raise click.ClickException("could not write report; check output path and permissions") from None
-        written = fmt if fmt != "table" else "json"
-        note = f"wrote {written} report to {output}"
+        # The destination can itself identify a customer, repository or host.
+        complete = result.complete
+        note = f"wrote {report_format} report" if complete else f"wrote incomplete {report_format} report"
         if fmt == "table":
-            note += " (the table format saves JSON to a file; pass --format for another file type)"
-        err_console.print(Text(terminal_text(note), style="green"))
-        if fmt == "table":
-            try:
-                print_table(result, console=console, verbose=verbose, max_rows=max_rows)
-            except (OverflowError, RecursionError, TypeError, ValueError):
-                raise click.ClickException("could not render report; result data is invalid") from None
+            note += " (table format saves JSON without printing findings)"
+        err_console.print(Text(terminal_text(note), style="green" if complete else "yellow"))
     else:
         click.echo(encodable_text(terminal_report_text(text, fmt)))
 
@@ -178,10 +182,13 @@ def _incomplete_explanation(result: ScanResult) -> str:
     else:
         detail = "a connector was skipped or recorded no diagnostic"
     note = f"scan incomplete (exit 3): {detail}; see the report's warnings, errors and stats"
-    if summary["declared_omissions"]:
-        note += f"; {summary['declared_omissions']} declared omission(s) did not count"
-    if summary["tolerated_gaps"]:
-        note += f"; {summary['tolerated_gaps']} coverage gap(s) within budget did not count"
+    if (result.collection_scope or {}).get("production_policy"):
+        note += "; production requires all jobs, no inventory warnings and zero omissions or gaps"
+    else:
+        if summary["declared_omissions"]:
+            note += f"; {summary['declared_omissions']} declared omission(s) did not count"
+        if summary["tolerated_gaps"]:
+            note += f"; {summary['tolerated_gaps']} coverage gap(s) within budget did not count"
     hints = _incomplete_remediation(reasons)
     if hints:
         note += f"; next steps: {hints}"
@@ -336,7 +343,15 @@ def _run_and_emit_with_deadline(
         try:
             # The scan's own index names custom-pack signatures in the CycloneDX output.
             index = getattr(engine, "index", None)
-            _emit(result, fmt, output, verbose=bool(verbose), max_rows=max_rows, index=index)
+            _emit(
+                result,
+                fmt,
+                output,
+                verbose=bool(verbose),
+                max_rows=max_rows,
+                index=index,
+                exclusive=cfg.production is not None,
+            )
         except Exception:  # any emission failure must still release an abandoned CLI worker
             if engine.abandoned_workers:
                 _exit_abandoned_workers(
@@ -505,7 +520,7 @@ report_options = [
         "--output",
         "-o",
         type=click.Path(dir_okay=False),
-        help="write the report to a file (table format also prints to the terminal)",
+        help="write the report only to a file (table format saves full JSON)",
     ),
     click.option(
         "--inventory",

@@ -13,6 +13,7 @@ from shadowscan.config import (
     ConfigValidationError,
     ConnectorSpec,
     MinConfidenceError,
+    ProductionPolicy,
     ScanConfig,
     argv_credential_keys,
     parse_set_options,
@@ -31,9 +32,28 @@ from shadowscan.config import (
     help="shadowscan.yaml",
 )
 @click.option("--only", multiple=True, help="run only these connector names / labels (repeatable)")
+@click.option(
+    "--production",
+    is_flag=True,
+    help="require an exact connector list, strict coverage, --fail-on and a new private JSON report",
+)
+@click.option(
+    "--expect-connector",
+    multiple=True,
+    metavar="NAME[=LABEL]",
+    help="expected connector and optional instance label, in configuration order (repeat for --production)",
+)
 @scan_options
-def scan(config_path: str, only: tuple[str, ...], opts: ScanOptions) -> None:
+def scan(
+    config_path: str,
+    only: tuple[str, ...],
+    production: bool,
+    expect_connector: tuple[str, ...],
+    opts: ScanOptions,
+) -> None:
     """Run every connector defined in a config file."""
+    if production != bool(expect_connector):
+        raise click.UsageError("--production and at least one --expect-connector must be used together")
     try:
         cfg = ScanConfig.from_yaml(config_path)
     except MinConfidenceError as exc:
@@ -54,7 +74,31 @@ def scan(config_path: str, only: tuple[str, ...], opts: ScanOptions) -> None:
         cfg.incremental = opts.incremental
     if opts.state_dir is not None:
         cfg.state_dir = opts.state_dir
+    if production:
+        _production_options(cfg, opts, expect_connector, only)
     _cli._run_scan(cfg, opts, only=list(only) or None)
+
+
+def _production_options(
+    cfg: ScanConfig, opts: ScanOptions, expected: tuple[str, ...], only: tuple[str, ...]
+) -> None:
+    """Require the operator to supply the decision inputs outside the scanner YAML."""
+    if only:
+        raise click.UsageError("--production cannot be combined with --only")
+    if not opts.fail_on:
+        raise click.UsageError("--production requires an explicit --fail-on threshold")
+    if not opts.output or opts.fmt not in {"table", "json"}:
+        raise click.UsageError("--production requires --output with JSON or the default file format")
+    if opts.max_coverage_gap not in (None, 0):
+        raise click.UsageError("--production requires a zero coverage gap")
+    # Production starts from a denied state even when a YAML connector grants
+    # access. Only explicit job-level CLI approvals can re-enable either route
+    # when _apply_security_options runs.
+    cfg.allow_private_origin = False
+    cfg.deny_private_origin = True
+    cfg.allow_instance_credentials = False
+    cfg.max_coverage_gap = 0.0
+    cfg.production = ProductionPolicy(expected, opts.output)
 
 
 # ----------------------------------------------------------------------- run
