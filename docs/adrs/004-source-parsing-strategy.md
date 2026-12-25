@@ -1,7 +1,7 @@
 # ADR-004: Source parsing strategy
 
-**Status:** Proposed
-**Date:** 2026-10-01
+**Status:** Accepted
+**Date:** 2026-10-01 (accepted 2026-12-13)
 
 ## Context
 
@@ -55,7 +55,7 @@ lexers' code, string and comment ranges with tree-sitter's on the evaluation
 corpora and on a fixed set of public repositories, and reports disagreements
 as candidate defects.
 
-## Decision (proposed)
+## Decision
 
 Adopt **C** now: keep the runtime free of native parsers and use tree-sitter
 to find lexer defects before field scans do.
@@ -79,12 +79,34 @@ and deadline enforcement equivalent to today's budgets.
 
 **Negative:**
 
-- The complexity of `source_ranges.py` stays until B is adopted.
-- The development lock grows by the tree-sitter wheels, and the differential
-  test needs triage whenever a grammar and a lexer legitimately disagree.
+- The hand-written lexers stay in the package until B is adopted.
+- An oracle lock carries the tree-sitter wheels, and the differential test
+  needs triage whenever a grammar and a lexer legitimately disagree.
 
 ## Status (2026-11-12)
 
 Still **Proposed**. No decision (adopt / defer / reject) has been recorded
 since the 2026-10-01 proposal, including after the field-scan evidence it
 cites. This note records the status only; it is not a decision.
+
+## Status (2026-12-13)
+
+**Accepted (Option C).** Implemented in `tools/lexer_oracle.py` (`make lexer-oracle`),
+backed by `requirements-oracle.lock` (wheel-only SHA-256 digests for
+`tree-sitter==0.27.0` and nine grammar wheels—JavaScript, TypeScript/TSX, Go,
+Rust, Java, Scala, C#, Ruby and PHP—across Linux and macOS on CPython 3.11 to
+3.14, audited alongside the other locks by `make audit` and CI without adding
+native extensions to the runtime wheel or container image).
+
+In the same change, `connectors/code/source_ranges.py` was split into
+`source_ranges.py` (Python and JavaScript/TypeScript/JSX) and
+`source_lexer.py` (polyglot `_SourceLexer`, with every function at or below
+cyclomatic complexity 15 and both modules under 1,200 lines), closing dialect
+gaps in C# 11+ raw and multi-dollar interpolated strings, Scala string
+interpolators and single-quote disambiguation, Ruby percent/regex/character
+literals and fail-closed division-vs-regex resolution, and PHP curly string
+interpolation. On its first sweep across the ten bundled evaluation corpora
+and `tests/fixtures/`, the oracle surfaced an ECMAScript HashbangComment
+(`#!`) defect in `_JavaScriptLexer` across four TypeScript files; after fixing
+leading shebang handling, all 171 bundled polyglot samples compare with zero
+discrepancies.

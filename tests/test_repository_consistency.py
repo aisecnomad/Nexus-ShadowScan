@@ -3391,3 +3391,8 @@ def test_coverage_docs_state_the_unified_semantics() -> None:
         assert statement in scanning, f"docs/scanning.md no longer says {statement!r}"
     keys = FilesystemConnector.config_keys
     assert "strict accounting" in keys["max_coverage_gap"] and "strict accounting" in keys["strict_coverage"]
+
+
+def test_weekly_lock_audit_covers_the_same_locks_as_ci() -> None:
+    weekly = _read(GITHUB / "workflows" / "audit.yml")
+    assert _lock_audit_loop(weekly) == _lock_audit_loop("\n".join(_ci_run_lines()))
