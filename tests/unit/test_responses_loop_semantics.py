@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import gc
+
 import pytest
 
 from shadowscan.connectors.code import responses_loops
@@ -409,7 +411,8 @@ def test_unlinked_bare_local_handler_is_still_not_an_agent(tmp_path, run_connect
     assert not any(finding.kind == Kind.AGENT for finding in findings)
 
 
-def test_many_plain_requests_in_a_long_module_stay_within_budget(tmp_path, run_connector):
+@pytest.mark.production_budgets
+def test_many_plain_requests_in_a_long_module_stay_within_budget(tmp_path, run_connector, monkeypatch):
     # Notebook exports can hold thousands of statements and many requests;
     # reachability is only analyzed for requests followed by a selection.
     cell = 'response_{n} = client.responses.create(model="m", input="q{n}", tools=tools)\nprint(response_{n}.output_text)\n'
@@ -418,6 +421,14 @@ def test_many_plain_requests_in_a_long_module_stay_within_budget(tmp_path, run_c
         + "".join(f"setting_{n} = {n}\n" for n in range(3_000))
         + "".join(cell.format(n=n) for n in range(60))
     )
+
+    def unexpected_reachability(*args, **kwargs):
+        pytest.fail("a plain request must not trigger prefix reachability analysis")
+
+    monkeypatch.setattr(responses_loops, "_continuations", unexpected_reachability)
+    # A full collection of the preceding tests' objects counts against the
+    # scanning thread's CPU budget. Collect them before opening that budget.
+    gc.collect()
     findings, ctx = scan(tmp_path, run_connector, source)
     assert not ctx.stats.incomplete, ctx.stats.errors
     assert findings and not any(finding.kind == Kind.AGENT for finding in findings)
