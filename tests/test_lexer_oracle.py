@@ -134,3 +134,29 @@ def test_builtin_cases_pass_when_tree_sitter_is_installed() -> None:
     report = lexer_oracle.run_oracle(samples, parsers)
     assert report.compared_samples == len(lexer_oracle.BUILTIN_CASES)
     assert report.discrepancies == ()
+
+
+def test_required_bundled_comparison_fails_on_lost_coverage(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    tree = _FakeTree(_FakeNode("program", 0, 5, has_error=True))
+    monkeypatch.setattr(lexer_oracle, "load_parsers", lambda: {".js": (True, lambda data: tree)})
+    monkeypatch.setattr(lexer_oracle, "_iter_default_samples", lambda: [("fixture.js", ".js", "a = ;")])
+    assert lexer_oracle.main(["--require-tree-sitter", "--json"]) != 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["status"] == "failed"
+    assert payload["compared_samples"] == 0
+
+
+@pytest.mark.parametrize("options", [[], ["--json"]])
+def test_discrepancy_output_omits_source_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], options: list[str]
+) -> None:
+    sample = tmp_path / "sample.js"
+    sample.write_text('const s = "private-example";\n', encoding="utf-8")
+    tree = _FakeTree(_FakeNode("program", 0, 28))
+    monkeypatch.setattr(lexer_oracle, "load_parsers", lambda: {".js": (True, lambda data: tree)})
+    assert lexer_oracle.main([str(sample), *options]) == 1
+    out, err = capsys.readouterr()
+    assert "private-example" not in out + err
+    assert "sample.js" in out + err

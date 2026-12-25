@@ -11,6 +11,35 @@ import re
 from bisect import bisect_right
 from dataclasses import dataclass
 
+from shadowscan.signatures.matcher import MatchTimeoutError, pattern_timeout
+
+# Repeated probes of a JSX tag or a regex after an ambiguous slash may each
+# rescan the rest of a line. Limit a walk to a fixed floor plus a multiple of
+# its input length, so ordinary files of any size can finish in linear time.
+_LOOKAHEAD_FLOOR = 65_536
+_LOOKAHEAD_PER_CHARACTER = 4
+
+
+class _LookaheadBudget:
+    """The look-ahead allowance of one lexical walk; exhausting it raises ``MatchTimeoutError``.
+
+    The connector reports that as an incomplete scan of the file, like the other bounded analyses.
+    The per-file time budget is checked at the same points.
+    """
+
+    __slots__ = ("language", "remaining")
+
+    def __init__(self, size: int, *, language: str = "JavaScript") -> None:
+        self.language = language
+        self.remaining = _LOOKAHEAD_FLOOR + _LOOKAHEAD_PER_CHARACTER * size
+
+    def spend(self, count: int) -> None:
+        self.remaining -= count
+        if self.remaining < 0:
+            raise MatchTimeoutError(f"{self.language} lexical analysis look-ahead budget exceeded")
+        pattern_timeout()
+
+
 _RUBY_BLOCK_END = re.compile(r"(?m)^=end(?:\s|$)")
 
 
@@ -168,7 +197,7 @@ def _ruby_percent_end(text: str, start: int) -> tuple[int, bool] | None:
     return size, False
 
 
-def _ruby_line_regex_end(text: str, slash: int) -> int | None:
+def _ruby_line_regex_end(text: str, slash: int, budget: _LookaheadBudget) -> int | None:
     """Return the end of a single-line ``/.../flags`` candidate at ``slash``, or None if unclosed."""
     i = slash + 1
     size = len(text)
@@ -185,8 +214,10 @@ def _ruby_line_regex_end(text: str, slash: int) -> int | None:
             end = i + 1
             while end < size and text[end] in _RUBY_REGEX_FLAGS:
                 end += 1
+            budget.spend(end - slash)
             return end
         i += 1
+    budget.spend(i - slash)
     return None
 
 
@@ -388,7 +419,9 @@ def _open_literal(
                 escaped=False,
                 interpolation="{" if dollars else "",
                 multiline=True,
-                raw_dollars=dollars,
+                # F# FS-1132 preserves doubled-brace escapes with a single dollar.
+                # Only extended F# forms use the C# raw brace rules.
+                raw_dollars=0 if dialect == ".fs" and dollars == 1 else dollars,
             ),
             q_end,
         )
@@ -465,9 +498,11 @@ class _SourceLexer:
         "php_code",
         "ruby_can_regex",
         "ruby_command_call",
+        "ruby_lookahead",
         "ruby_member_dot",
         "ruby_method_def",
         "ruby_paren_depth",
+        "ruby_trimmed_end",
         "size",
         "spans",
         "stopped",
@@ -504,6 +539,9 @@ class _SourceLexer:
         self.ruby_method_def = False
         self.ruby_member_dot = False
         self.ruby_paren_depth = 0
+        if language == "ruby" and allow_ruby_fork:
+            self.ruby_lookahead = _LookaheadBudget(self.size, language="Ruby")
+            self.ruby_trimmed_end = len(text.rstrip())
         self.allow_ruby_fork = allow_ruby_fork
         self.force_ruby_slash = force_ruby_slash
 
@@ -806,10 +844,10 @@ class _SourceLexer:
             if mode.depth > 1:
                 mode.depth -= 1
                 return i + 1, False
-            if mode.close_width > 1 and not text.startswith(mode.close * mode.close_width, i):
-                self.incomplete = True
-                return i + 1, False
             end = i + mode.close_width
+            if mode.close_width > 1 and (run_end := _run_end(text, i, mode.close)) < end:
+                self.incomplete = True
+                return run_end, False
             self.spans.append((i, end))
             self.modes.pop()
             literal = self.modes[-1]
@@ -922,10 +960,15 @@ class _SourceLexer:
         while k < size and text[k] in " \t":
             k += 1
         if k > j and k + 1 < size and text[k] == "/" and not text[k + 1].isspace() and text[k + 1] != "=":
-            cand_end = _ruby_line_regex_end(text, k)
-            if cand_end is not None and _RUBY_AMBIGUOUS_SLASH_OPENER.search(text, k + 1, cand_end - 1):
-                if self._resolve_ambiguous_ruby_slash(k):
-                    return size
+            cand_end = _ruby_line_regex_end(text, k, self.ruby_lookahead)
+            if cand_end is not None:
+                # A final bare slash cannot divide without a right operand. A following
+                # identifier might be an operand, even if it spells valid regex flags.
+                if text[cand_end - 1] == "/" and cand_end == self.ruby_trimmed_end:
+                    self.ruby_can_regex = True
+                elif _RUBY_AMBIGUOUS_SLASH_OPENER.search(text, k + 1, cand_end - 1):
+                    if self._resolve_ambiguous_ruby_slash(k):
+                        return size
         return j
 
     def _step_ruby_punct(self, i: int) -> int:

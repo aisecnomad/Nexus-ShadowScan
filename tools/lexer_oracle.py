@@ -141,7 +141,7 @@ BUILTIN_CASES: Final[tuple[tuple[str, str], ...]] = (
         "class C\n  def /(other) = other\nend\nif a =~ /don't # inert/i\n  w = %w[one two]\n"
         '  q = %q{#{inert}}\n  r = %r{a/b}i\n  s = "hi #{x + 1}"\n  sym = :/\n  g = $\'\n  ch = ?a\n'
         "  doc = <<~RUBY\n    inert text\n  RUBY\n"
-        "  puts <<~CMD\n    inert command heredoc\n  CMD\nend\n",
+        "  puts <<~CMD\n    inert command heredoc\n  CMD\nend\nputs /hello/\n",
     ),
     (
         "builtin:php-template-heredoc-and-curly.php",
@@ -191,7 +191,6 @@ class Discrepancy:
     column: int
     shadowscan_masked: bool
     treesitter_masked: bool
-    excerpt: str
 
 
 @dataclass(frozen=True)
@@ -454,9 +453,6 @@ def first_nonwhitespace_discrepancy(
         ts_flag = _is_masked(ts_merged, ts_starts, offset)
         if ss_flag != ts_flag:
             line, col = _line_and_column(text, offset)
-            lo = max(0, offset - 20)
-            hi = min(len(text), offset + 24)
-            excerpt = text[lo:hi].replace("\n", "\\n").replace("\r", "\\r")
             return Discrepancy(
                 label=label,
                 extension=extension,
@@ -465,7 +461,6 @@ def first_nonwhitespace_discrepancy(
                 column=col,
                 shadowscan_masked=ss_flag,
                 treesitter_masked=ts_flag,
-                excerpt=excerpt,
             )
     return None
 
@@ -566,7 +561,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     arg_parser.add_argument(
         "--require-tree-sitter",
         action="store_true",
-        help="Exit non-zero if tree-sitter oracle packages are not installed.",
+        help="Require parser packages and a comparison. Bundled samples must all compare.",
     )
     arg_parser.add_argument(
         "--json",
@@ -588,9 +583,15 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     samples = _iter_path_samples(args.paths) if args.paths else _iter_default_samples()
     report = run_oracle(samples, parsers)
+    # CI runs the bundled corpus. A skipped case must not hide a loss of coverage.
+    # Explicit files may contain syntax the reference grammar does not implement.
+    missing_coverage = args.require_tree_sitter and (
+        report.compared_samples == 0 or (not args.paths and report.compared_samples != report.checked_samples)
+    )
+    failed = bool(report.discrepancies) or missing_coverage
     if args.as_json:
         payload = {
-            "status": "failed" if report.discrepancies else "ok",
+            "status": "failed" if failed else "ok",
             "checked_samples": report.checked_samples,
             "compared_samples": report.compared_samples,
             "skipped_incomplete": report.skipped_incomplete,
@@ -604,7 +605,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "column": d.column,
                     "shadowscan_masked": d.shadowscan_masked,
                     "treesitter_masked": d.treesitter_masked,
-                    "excerpt": d.excerpt,
                 }
                 for d in report.discrepancies
             ],
@@ -620,11 +620,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         for d in report.discrepancies:
             print(
                 f"  DISCREPANCY {d.label}:{d.line}:{d.column} ({d.extension} offset {d.offset}): "
-                f"shadowscan_masked={d.shadowscan_masked} treesitter_masked={d.treesitter_masked} "
-                f"near {d.excerpt!r}",
+                f"shadowscan_masked={d.shadowscan_masked} treesitter_masked={d.treesitter_masked}",
                 file=sys.stderr,
             )
-    return 1 if report.discrepancies else 0
+        if missing_coverage:
+            print("lexer-oracle: required comparison coverage is incomplete", file=sys.stderr)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

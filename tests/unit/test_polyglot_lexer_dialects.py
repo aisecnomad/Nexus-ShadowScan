@@ -11,7 +11,9 @@ import time
 
 import pytest
 
+from shadowscan.connectors.code.source_lexer import _Expression, _SourceLexer
 from shadowscan.connectors.code.source_ranges import noncode_ranges
+from shadowscan.signatures.matcher import MatchTimeoutError
 
 
 def _is_masked(source: str, spans: list[tuple[int, int]], needle: str) -> bool:
@@ -69,11 +71,18 @@ def test_csharp_malformed_raw_interpolation_fails_closed(source: str) -> None:
     assert incomplete
 
 
+def test_csharp_short_interpolation_close_consumes_the_whole_run() -> None:
+    # Retrying the full delimiter at every brace makes this work quadratic.
+    lexer = _SourceLexer("}" * 255 + " + More()", "dotnet", ".cs")
+    assert lexer._step_expression(0, _Expression("}", close_width=256)) == (255, False)
+    assert lexer.incomplete
+
+
 def test_csharp_long_dollar_run_scans_in_linear_time() -> None:
     source = "class C { /* " + "x" * 16 + " */ int a = 1; }\n" + ("$" * 50_000) + "\n"
-    started = time.perf_counter()
+    started = time.process_time()
     _, incomplete = noncode_ranges(source, "dotnet", ".cs")
-    elapsed = time.perf_counter() - started
+    elapsed = time.process_time() - started
     assert not incomplete
     assert elapsed < 0.5
 
@@ -202,6 +211,19 @@ def test_ruby_method_call_with_regex_containing_apostrophe_resolves_cleanly() ->
     assert _is_unmasked(source, spans, "OpenAI::Client.new")
 
 
+@pytest.mark.parametrize("tail", ["", "]/value"])
+def test_ruby_overlapping_regex_probes_share_one_budget(tail: str) -> None:
+    # Each slash may start a regex. A character class keeps later slashes from
+    # terminating the probe, even when a closing delimiter eventually follows.
+    with pytest.raises(MatchTimeoutError, match="Ruby lexical analysis look-ahead budget"):
+        noncode_ranges("x /[" * 256 + tail, "ruby", ".rb")
+
+
+def test_ruby_nonoverlapping_regex_probes_scale_with_input() -> None:
+    source = "result = value /unit/scale\n" * 15_000
+    assert noncode_ranges(source, "ruby", ".rb") == ([], False)
+
+
 def test_ruby_adversarial_division_pair_never_hides_executable_code() -> None:
     # `a = x /2; client = OpenAI::Client.new; t = "a'b"; b = 1 /i` is legal Ruby division when `x`
     # and `i` are numbers, while between `/2` and `/i` sits a quote character (`'`). The lexer must
@@ -318,3 +340,28 @@ def test_ruby_command_argument_heredocs_are_masked_without_breaking_shift_operat
     assert _is_masked(source, spans, "FakeTwo.new")
     assert _is_unmasked(source, spans, "LiveInDef.new")
     assert _is_unmasked(source, spans, "LiveAfter.new")
+
+
+def test_fsharp_single_dollar_triple_preserves_escaped_braces() -> None:
+    source = 'let message = $"""Braces: {{}} and {{literal}} and {Compute()}"""\nlet live = Next()\n'
+    spans, incomplete = noncode_ranges(source, "dotnet", ".fs")
+    assert not incomplete
+    assert _is_masked(source, spans, "literal")
+    assert _is_unmasked(source, spans, "Compute()")
+    assert _is_unmasked(source, spans, "Next()")
+
+
+def test_fsharp_extended_triple_uses_dollar_width() -> None:
+    source = 'let message = $$"""Literal {a} and {{Compute()}}"""\n'
+    spans, incomplete = noncode_ranges(source, "dotnet", ".fs")
+    assert not incomplete
+    assert _is_masked(source, spans, "{a}")
+    assert _is_unmasked(source, spans, "Compute()")
+
+
+def test_ruby_final_command_regex_does_not_change_division() -> None:
+    source = "result = value /unit/scale\nputs /hello/\n"
+    spans, incomplete = noncode_ranges(source, "ruby", ".rb")
+    assert not incomplete
+    assert _is_unmasked(source, spans, "value /unit/scale")
+    assert _is_masked(source, spans, "hello")

@@ -14,7 +14,12 @@ import tokenize
 import xml.etree.ElementTree as ET
 from bisect import bisect_left
 
-from shadowscan.connectors.code.source_lexer import _common_spans, _merged_spans, _other_source_ranges
+from shadowscan.connectors.code.source_lexer import (
+    _common_spans,
+    _LookaheadBudget,
+    _merged_spans,
+    _other_source_ranges,
+)
 from shadowscan.signatures.matcher import MatchTimeoutError, pattern_timeout
 from shadowscan.utils.python_tokens import TokenizerFault, generate_tokens
 
@@ -173,32 +178,6 @@ def _javascript_regex_end(text: str, start: int, budget: _LookaheadBudget | None
 
 
 _MAX_TYPE_ARGUMENTS_LENGTH = 1024
-# Deciding whether a "<" opens a JSX element looks ahead over a bounded window. Each look-ahead is
-# cheap, but a file of thousands of "<A>(" would repeat a window of thousands of characters for every
-# one of them. The look-ahead of one walk is therefore charged to an allowance made of a fixed floor
-# plus a multiple of the input length: far more than real components spend (a small fraction of a
-# character per character), and little enough that hostile input ends within a second or so.
-_LOOKAHEAD_FLOOR = 65_536
-_LOOKAHEAD_PER_CHARACTER = 4
-
-
-class _LookaheadBudget:
-    """The look-ahead allowance of one lexical walk; exhausting it raises ``MatchTimeoutError``.
-
-    The connector reports that as an incomplete scan of the file, like the other bounded analyses.
-    The per-file time budget is checked at the same points.
-    """
-
-    __slots__ = ("remaining",)
-
-    def __init__(self, size: int) -> None:
-        self.remaining = _LOOKAHEAD_FLOOR + _LOOKAHEAD_PER_CHARACTER * size
-
-    def spend(self, count: int) -> None:
-        self.remaining -= count
-        if self.remaining < 0:
-            raise MatchTimeoutError("JavaScript lexical analysis look-ahead budget exceeded")
-        pattern_timeout()
 
 
 def _type_arguments_end(text: str, start: int, budget: _LookaheadBudget) -> int | None:
