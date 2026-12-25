@@ -447,6 +447,26 @@ def _if_clauses(job: dict[str, Any]) -> set[str]:
 
 _PUBLISH_DISPATCH = {"inputs.publish != 'none'", "github.ref == 'refs/heads/main'"}
 _BUILD_OR_INSTALL = re.compile(r"\b(?:pip|python[\d.]*|setup\.py|twine|uv)\b")
+# The attachment job grants contents write. Permit only this exact local
+# account check before the existing verification and attachment helper.
+_PRODUCTION_GUARD = {
+    "name": "Require the designated production maintainer",
+    "if": "inputs.publish == 'pypi'",
+    "shell": "bash",
+    "env": {
+        "MAINTAINER_ID": "${{ vars.RELEASE_MAINTAINER_ID }}",
+        "REVIEWER_ID": "${{ vars.RELEASE_REVIEWER_ID }}",
+    },
+    "run": """set -euo pipefail
+shopt -s nocasematch
+if ! [[ "$MAINTAINER_ID" =~ ^[1-9][0-9]{0,18}$ && "$REVIEWER_ID" =~ ^[1-9][0-9]{0,18}$ &&
+        "$MAINTAINER_ID" != "$REVIEWER_ID" && "$GITHUB_ACTOR_ID" == "$MAINTAINER_ID" &&
+        -n "$GITHUB_ACTOR" && "$GITHUB_ACTOR" == "$GITHUB_TRIGGERING_ACTOR" ]]; then
+  echo "Production requires distinct release IDs and the designated maintainer for dispatch and reruns." >&2
+  exit 1
+fi
+""",
+}
 
 
 def _release_publish_violations(workflow: dict[str, Any]) -> list[str]:
@@ -462,6 +482,9 @@ def _release_publish_violations(workflow: dict[str, Any]) -> list[str]:
     ):
         problems.append("the publish input must be a choice of none, testpypi or pypi that defaults to none")
     jobs = workflow["jobs"]
+    for name, job in jobs.items():
+        if job.get("steps", [])[:1] != [_PRODUCTION_GUARD]:
+            problems.append(f"{name}: production maintainer check must precede every other step")
     for name in ("publication-gate", "publish"):
         job = jobs.get(name)
         if not isinstance(job, dict):
@@ -535,7 +558,9 @@ def _release_assets_violations(workflow: dict[str, Any]) -> list[str]:
         "${{ needs.publication-input.outputs.artifact_id }}"
     ):
         problems.append("release assets: download only this run's verified candidate")
-    scripts = [step.get("run", "") for step in steps if "run" in step]
+    if steps[:1] != [_PRODUCTION_GUARD]:
+        problems.append("release assets: require the production maintainer check first")
+    scripts = [step.get("run", "") for step in steps[1:] if "run" in step]
     expected = (
         "python -m tools.release.assets --upload --directory publication-input "
         '--repository "$GITHUB_REPOSITORY" --commit "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID"'
@@ -1127,8 +1152,8 @@ _COVERAGE_GATE = 'python -m tools.coverage_gate "$RUNNER_TEMP/shadowscan-coverag
         pytest.param(
             ".github/workflows/release.yml",
             _replace(
-                "    permissions:\n      id-token: write\n    steps:\n      - uses: actions/download",
-                "    permissions:\n      id-token: write\n      contents: write\n    steps:\n      - uses: actions/download",
+                "    permissions:\n      id-token: write\n    steps:\n",
+                "    permissions:\n      id-token: write\n      contents: write\n    steps:\n",
             ),
             "publish: the OIDC token must be its only permission",
             id="publish-with-write-token",
@@ -2239,7 +2264,21 @@ def test_release_workflow_uploads_only_through_the_gated_publish_job() -> None:
 
 
 @pytest.mark.parametrize(
-    "mutation", ["default", "if", "needs", "environment", "permissions", "artifact", "code"]
+    "job", ["build", "attest", "publication-input", "publication-gate", "publish", "release-assets"]
+)
+def test_production_maintainer_gate_is_required_on_individual_job_reruns(job: str) -> None:
+    workflow = _load(GITHUB / "workflows" / "release.yml")
+    steps = workflow["jobs"][job]["steps"]
+    assert steps[0] == _PRODUCTION_GUARD
+    steps.pop(0)
+    assert any(
+        problem.startswith(f"{job}: production maintainer")
+        for problem in _release_publish_violations(workflow)
+    )
+
+
+@pytest.mark.parametrize(
+    "mutation", ["default", "if", "needs", "environment", "permissions", "artifact", "guard", "code"]
 )
 def test_release_asset_attachment_gates_reject_mutation(mutation):
     workflow = _load(GITHUB / "workflows" / "release.yml")
@@ -2259,8 +2298,12 @@ def test_release_asset_attachment_gates_reject_mutation(mutation):
         next(step for step in job["steps"] if "download-artifact@" in step.get("uses", ""))["with"][
             "artifact-ids"
         ] = "${{ needs.build.outputs.artifact_id }}"
+    elif mutation == "guard":
+        job["steps"][0]["run"] += "\necho unexpected"
     else:
-        next(step for step in job["steps"] if "run" in step)["run"] += "\ngh release create v0.1.3"
+        next(step for step in job["steps"] if _ASSET_UPLOAD in step.get("run", ""))["run"] += (
+            "\ngh release create v0.1.3"
+        )
     assert _release_assets_violations(workflow)
 
 
@@ -2314,7 +2357,7 @@ def test_publication_gate_executes_fail_closed(
 ) -> None:
     """Execute the gate using the fully qualified tag ref verified against GitHub."""
     gate = _load(GITHUB / "workflows" / "release.yml")["jobs"]["publication-gate"]
-    script = next(step["run"] for step in gate["steps"] if "run" in step)
+    script = next(step["run"] for step in gate["steps"] if "PUBLISH" in step.get("env", {}))
     candidate = tmp_path / "publication-input"
     candidate.mkdir()
     for version in wheels:
@@ -3105,6 +3148,89 @@ def test_black_duck_pin_check_executes_fail_closed(pin: str, passes: bool) -> No
     )
     assert (result.returncode == 0) is passes, result.stdout + result.stderr
     assert ("::error::" in result.stdout) is not passes, result.stdout
+
+
+_VENDOR_APPROVALS = {
+    "checkmarx-one.yml": ("CX_APPROVAL_COMMIT", "checkmarx-one", "checkmarx/ast-github-action", 0),
+    BLACK_DUCK_WORKFLOW.name: (
+        "BLACKDUCK_APPROVAL_COMMIT",
+        "black-duck",
+        "blackduck-inc/black-duck-security-scan",
+        1,  # The Bridge CLI version check is still first.
+    ),
+}
+
+
+@pytest.mark.parametrize("workflow_name", _VENDOR_APPROVALS)
+def test_vendor_approval_precedes_checkout_and_credentials(workflow_name: str) -> None:
+    variable, environment, action, index = _VENDOR_APPROVALS[workflow_name]
+    workflow = _load(GITHUB / "workflows" / workflow_name)
+    job = workflow["jobs"]["build"]
+    assert job["environment"] == environment
+    # A configured job with no approval must fail visibly. Job conditions
+    # select only the service and eligible events, never the approval.
+    same_repo = "github.event.pull_request.head.repo.full_name == github.repository"
+    service = "vars.CX_BASE_URI != ''"
+    if workflow_name == BLACK_DUCK_WORKFLOW.name:
+        service = (
+            "(vars.BLACKDUCKSCA_URL != '' || vars.COVERITY_URL != '' || "
+            "vars.POLARIS_SERVER_URL != '' || vars.SRM_URL != '')"
+        )
+        same_repo = f"(github.event_name != 'pull_request' || {same_repo})"
+    assert _if_clauses(job) == {service, "github.actor != 'dependabot[bot]'", same_repo}
+    steps = job["steps"]
+    guard, checkout, vendor = steps[index : index + 3]
+    assert all("if" not in step and not step.get("continue-on-error") for step in steps[: index + 3])
+    assert all("uses" not in step for step in steps[: index + 1])
+    assert guard["shell"] == "bash"
+    assert guard["env"] == {variable: "${{ vars." + variable + " }}"}
+    assert "${{" not in guard["run"]
+    assert checkout["uses"].startswith("actions/checkout@")
+    assert checkout["with"]["persist-credentials"] is False
+    assert vendor["uses"].startswith(action + "@")
+    # Remove only the vendor's explicit inputs. Every other step, job and
+    # workflow field must be free of secret references.
+    assert "secrets." in json.dumps(vendor.pop("with"))
+    assert "secrets" not in json.dumps(workflow)
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+@pytest.mark.parametrize("workflow_name", _VENDOR_APPROVALS)
+@pytest.mark.parametrize(
+    "reference, passes",
+    [
+        ("", False),
+        ("main", False),
+        ("a" * 39, False),
+        ("b" * 41, False),
+        ("0" * 40, False),
+        ("g" * 40, False),
+        (" " + "f" * 40, False),
+        ("b" * 40 + "\n::warning::private-marker", False),
+        ("0123AbCdEf" * 4, True),
+    ],
+)
+def test_vendor_approval_step_checks_only_reference_syntax(
+    workflow_name: str, reference: str, passes: bool, tmp_path: Path
+) -> None:
+    variable, _, _, index = _VENDOR_APPROVALS[workflow_name]
+    step = _load(GITHUB / "workflows" / workflow_name)["jobs"]["build"]["steps"][index]
+    result = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step["run"]],
+        cwd=tmp_path,
+        env={variable: reference, "LC_ALL": "C", "PATH": os.defpath},
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == (0 if passes else 1)
+    assert result.stderr == ""
+    if passes:
+        assert result.stdout == ""
+    else:
+        assert result.stdout.startswith("::error::") and variable in result.stdout
+        assert len(result.stdout.splitlines()) == 1
+        assert not reference or reference not in result.stdout
 
 
 # --- Fuzzing -----------------------------------------------------------------------------------------

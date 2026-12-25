@@ -46,6 +46,32 @@ below, or consult the
 [0.1.4 documentation](https://github.com/aisecnomad/Nexus-ShadowScan/blob/v0.1.4/README.md)
 for the published command set.
 
+## Verify a staged release before installation
+
+Use a trusted checkout containing `tools/release/verify.py` on a Linux worker
+with a trusted GitHub CLI on its executable search path. Stage the wheel or
+source archive in a private directory with no concurrent writers or symbolic
+links. Obtain the approved 40-character source commit and 64-character
+SHA-256 digest for that specific file from your independent review record.
+Computing the expected digest from the download itself defeats this check.
+
+From the checkout root, set `REVIEWED_COMMIT` and `APPROVED_SHA256` to the
+lowercase hexadecimal values and `STAGED_FILE` to the local file path.
+
+```bash
+python -m tools.release.verify --commit "$REVIEWED_COMMIT" \
+  --sha256 "$APPROVED_SHA256" "$STAGED_FILE"
+```
+
+The command hashes the file, asks `gh` to verify provenance under the
+`aisecnomad/Nexus-ShadowScan` policy above and checks the file again.
+It needs GitHub access for verification. It does not download, extract or
+install the distribution. On success it prints a JSON record of the file
+name, digest, repository and commit. Stop on any nonzero exit. Keep the
+verified bytes protected until use and repeat verification after any copy
+or replacement. Verify a wheel and its source archive separately using
+their respective approved digests.
+
 ## From a reviewed revision (hash-locked)
 
 For deployment on Linux x86_64, use a reviewed full commit SHA and the

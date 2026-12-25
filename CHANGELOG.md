@@ -8,6 +8,12 @@ explain operator migrations. Earlier per-change entries are preserved in the
 
 ## Unreleased
 
+- Add `scan --production` for explicit job and risk checks, strict coverage
+  and a new private report. Scans and `merge` with `-o` stop echoing findings
+  and destination paths. Add release artifact verification, require distinct
+  production maintainer and reviewer IDs and gate optional vendor scans on
+  approval references.
+
 - Polyglot-lexing hardening and `ADR-004` differential oracle. `ADR-004`
   (`docs/adrs/004-source-parsing-strategy.md`) is accepted under Option C with
   `tools/lexer_oracle.py` (`make lexer-oracle`) and `requirements-oracle.lock`

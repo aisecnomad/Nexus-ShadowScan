@@ -329,7 +329,7 @@ record or deployment acceptance evidence.
 
 1. [Review before deployment](#review-before-deployment)
 2. [Pin and install a reviewed revision](#install-from-a-reviewed-revision)
-3. [Validate security policy, Git metadata and resource limits](#explicit-security-policy)
+3. [Enforce a production scan policy](#production-scan-policy) and [validate security settings](#explicit-security-policy)
 4. [Roll out with tenant acceptance evidence](#rollout-acceptance)
 5. [Operate within collection and resource limits](#resource-limits-and-incomplete-scans)
 6. [Upgrade and migrate identities](production-migrations.md)
@@ -565,6 +565,86 @@ Dependabot's weekly docker update proposes the newer digest of the
   new base is not accepted, whatever the digest comparison said.
 
 Record the digest you reviewed with the built image digest, as above.
+
+## Production scan policy
+
+Use `shadowscan scan --production` in a trusted job definition. Maintain the
+expected connector names, instance labels, order and risk threshold in that
+definition independently of the YAML. Order matters because the first
+observation has precedence during merging. For example, put this configuration
+in a read-only policy mount at `/policy/service.yaml` outside the checkout.
+
+```yaml
+connectors:
+  - name: code.filesystem
+    label: service
+    path: /source/service
+```
+
+Run the job from a trusted working directory. Here `/reports` is a private
+writable mount that supports hard links. A fresh directory prevents an earlier
+report from being mistaken for this run's evidence.
+
+```bash
+run_dir=$(mktemp -d /reports/run.XXXXXXXX) || exit 1
+shadowscan scan -c /policy/service.yaml --production \
+  --expect-connector code.filesystem=service --fail-on high \
+  --format json --output "$run_dir/report.json"
+```
+
+* Repeat `--expect-connector NAME[=LABEL]` once per instance in configuration
+  order. Missing, extra, disabled or renamed jobs, duplicate instance IDs,
+  `--only`, incremental reuse, record exports and positive confidence filters
+  fail before collection. Supply `--fail-on` on the command line even if the
+  YAML specifies a default.
+* The scanner sets the global gap budget to zero. Positive CLI or connector
+  budgets, staged, diff and triage scans, custom includes or exclusions
+  (including nonempty `oversize_skip_globs`) and the CI omission profile
+  are rejected. Recorded omissions, tolerated gaps, cache hits,
+  inventory warnings and missing job results make the report incomplete.
+  Existing incomplete conditions still take precedence over the risk threshold.
+* Keep the configuration, inventory, signature directories, registry snapshots,
+  explicit trust and credential files and report outside local inputs. Use
+  separate, immutable mounts without symlinks. Path checks cannot establish
+  independent ownership or detect every filesystem alias. The operator remains
+  responsible for verifying the configuration before the scanner loads it.
+* Separate source, credentialed collection and plugin workers. Disable credential
+  mixing, signature overrides and LLM triage. Built-in jobs reject plugin grants
+  and plugin environment overrides. A plugin job must have exactly one approved
+  connector running in process mode with a full
+  `NAME=module:Class@distribution==version` pin. Verify the package digest
+  independently. A plugin defines its own input paths and
+  runs with worker privileges. Enforce its mounts, credentials, resource limits
+  and egress outside the scanner.
+* The production CLI starts with private origins and instance credentials denied,
+  overriding YAML grants. If a dedicated job requires one, explicitly pass
+  `--allow-private-origin` or `--allow-instance-credentials` for that job after
+  reviewing the affected connectors. A private origin approval applies across
+  the job. Restrict the worker's actual network routes separately.
+* The report must be a new file in an existing directory owned by the runner
+  with mode `0700`. The writer rechecks permissions and atomically publishes a
+  private file without overwriting an existing name. A write failure blocks
+  acceptance. The default table format with `-o` saves full JSON. For all scans
+  and `merge`, file output no longer echoes the findings or destination.
+  Keep diagnostic logs private too.
+
+Accept only exit 0 **and** the fresh, complete JSON report with
+`collection_scope.production_policy.schema` equal to `shadowscan.production/v1`.
+Exit 3 means incomplete. Exit 2 means a complete scan met the risk threshold.
+Exit 1 covers command usage, setup or publication failure. Treat
+every nonzero exit and every missing or invalid report as a blocked decision.
+Keep the reviewed build digest, policy and inventory digests, expected jobs,
+provider scope and report together under restricted retention.
+
+This policy covers recorded work. Built-in exclusions still apply. Some
+oversized files such as lockfiles may produce only a warning. Review those
+warnings or set `oversize_skip_globs: []` to remove that default list.
+Independently compare requested paths,
+exclusions, file manifests, provider accounts, regions and permissions with the
+approved scope. A connector name and label cannot establish any of those.
+Require successful live canaries for each provider before enforcement.
+Production publication also requires the separate GitHub account IDs and
+environment protections in the [publishing runbook](operations/publishing.md).
 
 ## Explicit security policy
 
