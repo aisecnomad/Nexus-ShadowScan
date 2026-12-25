@@ -141,6 +141,51 @@ def test_duplicate_decision_rejected() -> None:
         verify_review(**inputs)
 
 
+@pytest.mark.parametrize(
+    "overrides, allowed",
+    [
+        pytest.param({}, True, id="maintainer-dispatch"),
+        pytest.param({"GITHUB_TRIGGERING_ACTOR": "MAINTAINER"}, True, id="same-login-different-case"),
+        pytest.param({"MAINTAINER_ID": ""}, False, id="unconfigured"),
+        pytest.param({"MAINTAINER_ID": "0555", "GITHUB_ACTOR_ID": "0555"}, False, id="leading-zero"),
+        pytest.param({"MAINTAINER_ID": "0", "GITHUB_ACTOR_ID": "0"}, False, id="zero"),
+        pytest.param({"MAINTAINER_ID": "5*"}, False, id="literal-not-glob"),
+        pytest.param({"REVIEWER_ID": ""}, False, id="no-reviewer"),
+        pytest.param({"REVIEWER_ID": "222\n"}, False, id="invalid-reviewer-id"),
+        pytest.param({"REVIEWER_ID": "555"}, False, id="maintainer-cannot-review"),
+        pytest.param({"GITHUB_ACTOR_ID": "777"}, False, id="other-original-actor"),
+        pytest.param({"GITHUB_TRIGGERING_ACTOR": "other"}, False, id="other-rerun-actor"),
+        pytest.param({"GITHUB_TRIGGERING_ACTOR": "maint*"}, False, id="trigger-not-glob"),
+        pytest.param({"GITHUB_TRIGGERING_ACTOR": ""}, False, id="missing-trigger"),
+        pytest.param({"GITHUB_ACTOR": "", "GITHUB_TRIGGERING_ACTOR": ""}, False, id="no-logins"),
+    ],
+)
+def test_production_dispatch_and_rerun_identity(
+    tmp_path: Path, overrides: dict[str, str], allowed: bool
+) -> None:
+    """Run the actual first step with only synthetic account identities, outside the checkout."""
+    workflow = yaml.safe_load((_ROOT / ".github/workflows/release.yml").read_text())
+    guard = workflow["jobs"]["build"]["steps"][0]
+    assert guard["if"] == "inputs.publish == 'pypi'"
+    env = {
+        "MAINTAINER_ID": "555",
+        "REVIEWER_ID": "222",
+        "GITHUB_ACTOR_ID": "555",
+        "GITHUB_ACTOR": "maintainer",
+        "GITHUB_TRIGGERING_ACTOR": "maintainer",
+    }
+    result = subprocess.run(
+        ["bash", "-e", "-c", guard["run"]],
+        env=env | overrides,
+        cwd=tmp_path,
+        capture_output=True,
+        timeout=5,
+    )
+    assert result.returncode == (0 if allowed else 1)
+    assert not result.stdout
+    assert (b"designated maintainer" in result.stderr) is not allowed
+
+
 def _scripts() -> tuple[str, str]:
     workflow = yaml.safe_load((_ROOT / ".github/workflows/release.yml").read_text())
     dispatch = workflow.get("on", workflow.get(True))["workflow_dispatch"]["inputs"]

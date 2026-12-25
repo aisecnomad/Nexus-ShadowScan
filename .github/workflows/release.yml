@@ -70,6 +70,24 @@ jobs:
     env:
       PYTHONDONTWRITEBYTECODE: "1"
     steps:
+      # A single job can be rerun without repeating its prerequisites. Check
+      # the original account ID and current triggering login in every job.
+      - &production-maintainer
+        name: Require the designated production maintainer
+        if: inputs.publish == 'pypi'
+        shell: bash
+        env:
+          MAINTAINER_ID: ${{ vars.RELEASE_MAINTAINER_ID }}
+          REVIEWER_ID: ${{ vars.RELEASE_REVIEWER_ID }}
+        run: |
+          set -euo pipefail
+          shopt -s nocasematch
+          if ! [[ "$MAINTAINER_ID" =~ ^[1-9][0-9]{0,18}$ && "$REVIEWER_ID" =~ ^[1-9][0-9]{0,18}$ &&
+                  "$MAINTAINER_ID" != "$REVIEWER_ID" && "$GITHUB_ACTOR_ID" == "$MAINTAINER_ID" &&
+                  -n "$GITHUB_ACTOR" && "$GITHUB_ACTOR" == "$GITHUB_TRIGGERING_ACTOR" ]]; then
+            echo "Production requires distinct release IDs and the designated maintainer for dispatch and reruns." >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -234,6 +252,7 @@ jobs:
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
+      - *production-maintainer
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.artifact_id }}
@@ -287,6 +306,7 @@ jobs:
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
+      - *production-maintainer
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.artifact_id }}
@@ -338,6 +358,7 @@ jobs:
     permissions:
       contents: read
     steps:
+      - *production-maintainer
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.publication-input.outputs.artifact_id }}
@@ -421,6 +442,7 @@ jobs:
     permissions:
       id-token: write
     steps:
+      - *production-maintainer
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.publication-input.outputs.artifact_id }}
@@ -460,6 +482,7 @@ jobs:
     permissions:
       contents: write
     steps:
+      - *production-maintainer
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

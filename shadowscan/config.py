@@ -551,6 +551,14 @@ def _labelled_scan_roots(spec: ConnectorSpec) -> dict[str, str]:
     }
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class ProductionPolicy:
+    """Independent operator assertions. Never populated from scanner YAML."""
+
+    expected_connectors: tuple[str, ...]
+    destination: str
+
+
 @dataclass(slots=True)
 class ScanConfig:
     connectors: list[ConnectorSpec] = field(default_factory=list)
@@ -591,6 +599,7 @@ class ScanConfig:
     # Pinned MCP Registry snapshots; an approved one is the organisation's MCP catalog.
     mcp_registries: list[McpRegistrySource] = field(default_factory=list)
     source: str | None = None
+    production: ProductionPolicy | None = field(default=None, kw_only=True, repr=False)
     # Constructor-only compatibility: never retain stale alias state that could
     # overwrite a later CLI or library update to the canonical setting.
     connector_timeout: InitVar[float | None] = field(default=None, kw_only=True)

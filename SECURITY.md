@@ -256,7 +256,12 @@ coverage, even when a response includes an empty collection field.
   branch values are dropped with incomplete diagnostics.
   Remote repository data cannot select an internal offline filesystem path.
   Keep Git patched and use disposable workers for untrusted inputs.
-* Reports and generated inventory stubs are written atomically with mode 0600,
+* With `-o`, scans and `merge` save the report without echoing findings or
+  the destination to the terminal. Protect diagnostic logs separately.
+  [Production scans](https://github.com/aisecnomad/Nexus-ShadowScan/blob/main/docs/production.md#production-scan-policy) require a new
+  JSON file in a runner-owned directory with mode 0700, reject links and
+  special files, and publish without overwriting a concurrent writer.
+* Ordinary reports and generated inventory stubs are written atomically with mode 0600,
   never to a symbolic link and never through a directory link that another user
   owns, a link inside another link's target included; the file is created and
   renamed relative to the opened real directory. `..` in the output path is

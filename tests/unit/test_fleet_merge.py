@@ -66,6 +66,25 @@ def test_merging_the_same_report_twice_deduplicates_by_identity(tmp_path: Path):
     assert merged.findings[0].metadata["merged_from"] == ["monday.json", "tuesday.json"]
 
 
+def test_merge_default_table_is_only_printed_without_a_destination(tmp_path: Path):
+    source = _report(tmp_path, "PrivateTeam", {"requirements.txt": "crewai==0.186.0\n"})
+    # Use a short title independent of how Rich wraps long temporary paths.
+    report = json.loads(source.read_text())
+    report["findings"][0]["title"] = "PrivateTitle"
+    source.write_text(json.dumps(report))
+    destination = tmp_path / "PrivateFleet.json"
+    saved = CliRunner().invoke(main, ["merge", str(source), "-o", str(destination)])
+    assert saved.exit_code == 0, saved.output
+    assert saved.stdout == "" and "Private" not in saved.stderr
+    merged = json.loads(destination.read_text())
+    assert merged["findings"][0]["metadata"]["merged_from"] == ["PrivateTeam.json"]
+    assert merged["findings"][0]["title"] == "PrivateTitle"
+
+    displayed = CliRunner().invoke(main, ["merge", str(source)])
+    assert displayed.exit_code == 0, displayed.output
+    assert "ShadowScan" in displayed.stdout and "PrivateTitle" in displayed.stdout
+
+
 def test_merged_fleet_reports_compare_with_diff(tmp_path: Path):
     a = _report(tmp_path, "laptop-a", {".mcp.json": MCP})
     merged_1 = tmp_path / "fleet-1.json"
@@ -88,6 +107,8 @@ def test_incomplete_source_makes_the_merge_incomplete(tmp_path: Path):
     out = tmp_path / "merged.json"
     result = CliRunner().invoke(main, ["merge", str(a), str(broken), "--format", "json", "-o", str(out)])
     assert result.exit_code == 3, result.output
+    assert result.stdout == "" and "wrote incomplete json report" in result.stderr
+    assert "broken.json" not in result.stderr
     merged = json.loads(out.read_text())
     assert merged["summary"]["complete"] is False
     assert merged["collection_scope"]["comparable"] is False

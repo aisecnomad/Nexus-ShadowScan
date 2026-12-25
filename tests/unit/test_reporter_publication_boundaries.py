@@ -52,6 +52,23 @@ def test_stdout_and_saved_reports_neutralize_report_controls(
     assert "name\\u001b]52;c;Y2xpcGJvYXJk\\u0007" in saved
 
 
+def test_exclusive_output_refuses_replacement_without_printing_either_report(
+    make_finding, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    target = tmp_path / "PrivateReport.json"
+    first = ScanResult(findings=[make_finding(title="PrivateFirst")])
+    second = ScanResult(findings=[make_finding(title="PrivateSecond")])
+    _emit(first, "table", str(target), verbose=False, max_rows=None, exclusive=True)
+    with pytest.raises(click.ClickException, match="could not write report") as failed:
+        _emit(second, "table", str(target), verbose=True, max_rows=None, exclusive=True)
+
+    assert target.read_text(encoding="utf-8") == render_json(first)
+    assert "Private" not in str(failed.value)
+    streams = capsys.readouterr()
+    assert streams.out == "" and "Private" not in streams.err
+    assert streams.err.count("wrote") == 1
+
+
 def test_every_stats_publisher_redacts_direct_caller_diagnostics() -> None:
     url = f"https://gateway.invalid/logs?api_key={STATS_SECRET}"
     stats = ScanStats(
