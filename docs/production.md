@@ -453,6 +453,13 @@ and `make fuzz` install it; the worker image, the wheel and the other locks do
 not depend on it. It is written by hand from the PyPI release metadata, like the
 build lock, and every audit of the other locks audits it too.
 
+`requirements-oracle.lock` is a sixth lock, holding wheel-only SHA-256 digests
+for `tree-sitter` and the nine grammar packages used by the differential lexer
+oracle (`python -m tools.lexer_oracle --require-tree-sitter`, `make lexer-oracle`;
+[ADR-004](adrs/004-source-parsing-strategy.md) Option C) across Linux and macOS
+on CPython 3.11 to 3.14. Nothing in the shipped wheel or worker container
+depends on it, and `make audit` and CI audit it alongside the other five locks.
+
 The Dockerfile installs both locks under `--require-hashes`: the runtime lock
 into the virtual environment the runtime stage copies, and the build lock into
 a separate build environment. That environment builds the package wheel with

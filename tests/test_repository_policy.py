@@ -1255,7 +1255,7 @@ def test_ci_gate_waits_for_every_job_and_cannot_skip_failed_dependencies() -> No
     assert set(gate["needs"]) == set(jobs) - {"gate"}
     assert not any(job.get("continue-on-error") for job in jobs.values())
     assert not any(step.get("continue-on-error") for step in gate["steps"])
-    for name in ("docs", "test-macos", "test", "container-security", "benchmark-tests"):
+    for name in ("docs", "test-macos", "test", "container-security", "benchmark-tests", "lexer-oracle"):
         assert "if" not in jobs[name], f"{name} must always run"
     assert jobs["dco"]["if"] == "github.event_name == 'pull_request'"
     assert jobs["dco"]["uses"] == "./.github/workflows/dco.yml"
@@ -1308,6 +1308,7 @@ def test_ci_gate_executes_fail_closed(
             "DCO_RESULT": dco,
             "CONTAINER_RESULT": "success",
             "BENCHMARK_RESULT": "success",
+            "ORACLE_RESULT": "success",
         },
     )
     assert (result.returncode == 0) is passes, result.stdout + result.stderr
@@ -1461,6 +1462,7 @@ def test_ci_gate_blocks_unavailable_container_assurance(container: str) -> None:
             "DCO_RESULT": "success",
             "CONTAINER_RESULT": container,
             "BENCHMARK_RESULT": "success",
+            "ORACLE_RESULT": "success",
         },
     )
     assert result.returncode != 0
@@ -1484,10 +1486,35 @@ def test_ci_gate_blocks_unavailable_benchmark_assurance(benchmark: str) -> None:
             "DCO_RESULT": "success",
             "CONTAINER_RESULT": "success",
             "BENCHMARK_RESULT": benchmark,
+            "ORACLE_RESULT": "success",
         },
     )
     assert result.returncode != 0
     assert "BENCHMARK_RESULT" in result.stderr
+
+
+@pytest.mark.parametrize("oracle", ["failure", "cancelled", "skipped", ""])
+def test_ci_gate_blocks_unavailable_lexer_oracle_assurance(oracle: str) -> None:
+    script = _load(GITHUB / "workflows" / "ci.yml")["jobs"]["gate"]["steps"][0]["run"]
+    result = subprocess.run(
+        ["bash", "-e", "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=10,
+        env={
+            **os.environ,
+            "EVENT_NAME": "pull_request",
+            "DOCS_RESULT": "success",
+            "MACOS_RESULT": "success",
+            "TEST_RESULT": "success",
+            "DCO_RESULT": "success",
+            "CONTAINER_RESULT": "success",
+            "BENCHMARK_RESULT": "success",
+            "ORACLE_RESULT": oracle,
+        },
+    )
+    assert result.returncode != 0
+    assert "ORACLE_RESULT" in result.stderr
 
 
 def test_container_scan_uses_verified_tool_fresh_database_and_exact_image() -> None:
