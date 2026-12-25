@@ -344,7 +344,7 @@ rest.
 | `manifests.py`, `mcp_config.py`, `semantic_config.py` | dependency manifests, containers, IaC and CI files; MCP client and server configuration; agent manifests and low-code exports |
 | `mcp_tools.py`, `instruction_content.py` | what an MCP server can do from the tools it registers; hidden content, fetched code and invisible text in agent instruction files |
 | `source_semantics.py` | bounded Python import binding, reachability and tool attribution, including literal comprehension exclusions; import-bound calls for common JavaScript and TypeScript |
-| `source_ranges.py`, `source_identity.py`, `source_capabilities.py` | lexical ranges that cannot establish executable code; identities of named Python agent constructions; capabilities configured on agent constructors |
+| `source_ranges.py`, `source_lexer.py`, `source_identity.py`, `source_capabilities.py` | lexical ranges that cannot establish executable code (Python, JavaScript/TypeScript/JSX and polyglot non-Python lexers); identities of named Python agent constructions; capabilities configured on agent constructors |
 | `import_provenance.py`, `python_reexports.py` | ambiguous absolute Python imports; a narrow class of re-exports |
 | `tool_attribution.py`, `provider_tools.py`, `provider_loops.py`, `responses_loops.py` | Python tool registrations, provider request tool configuration and tool loops, OpenAI Responses actions |
 | `langgraph_semantics.py`, `genkit_semantics.py`, `vercel_tools.py` | framework-specific proofs: LangGraph tool cycles, Genkit agents and tool loops, Vercel AI SDK tool execution |

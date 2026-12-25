@@ -98,7 +98,7 @@ self-scan: ## Scan this checkout with ShadowScan itself; an incomplete scan (exi
 .PHONY: audit
 audit: ## Audit the environment and every hash-locked dependency set, as CI does
 	pip-audit --skip-editable --progress-spinner off
-	set -e; for lock in requirements.lock requirements-build.lock requirements-ci.lock requirements-docs.lock requirements-fuzz.lock; do \
+	set -e; for lock in requirements.lock requirements-build.lock requirements-ci.lock requirements-docs.lock requirements-fuzz.lock requirements-oracle.lock; do \
 		pip-audit --require-hashes --strict --progress-spinner off \
 			--disable-pip -r "$$lock"; \
 	done
@@ -130,6 +130,10 @@ policy: ## Check repository policy: action pins, permissions, links, anchors, Ma
 
 .PHONY: check-fast
 check-fast: lint format-check typecheck signatures mappings ocsf-schema complexity lockfiles secrets policy ## Offline subset of check for a quick pre-push run (no tests, audit or evaluation)
+
+.PHONY: lexer-oracle
+lexer-oracle: ## Run differential lexer oracle against tree-sitter grammars; needs requirements-oracle.lock
+	python -m tools.lexer_oracle --require-tree-sitter
 
 # Not part of `check`: fuzzing has no end, and the engine (Atheris, Linux x86_64 only) comes from
 # requirements-fuzz.lock, which `make install` does not install. The Fuzz workflow runs the same

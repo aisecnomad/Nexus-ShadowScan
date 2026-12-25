@@ -12,13 +12,16 @@ import io
 import re
 import tokenize
 import xml.etree.ElementTree as ET
-from bisect import bisect_left, bisect_right
-from dataclasses import dataclass
+from bisect import bisect_left
 
+from shadowscan.connectors.code.source_lexer import (
+    _common_spans,
+    _LookaheadBudget,
+    _merged_spans,
+    _other_source_ranges,
+)
 from shadowscan.signatures.matcher import MatchTimeoutError, pattern_timeout
 from shadowscan.utils.python_tokens import TokenizerFault, generate_tokens
-
-_RUBY_BLOCK_END = re.compile(r"(?m)^=end(?:\s|$)")
 
 _FSTRING_PREFIX = re.compile(r"^([rubf]{1,3})(\"\"\"|'''|\"|')", re.IGNORECASE)
 _STRING_PREFIX = re.compile(r"(?i)[rubf]{0,3}(\"\"\"|'''|\"|')")
@@ -81,6 +84,7 @@ _MAX_REGEX_LITERAL_LENGTH = 262_144
 # ECMAScript line terminators: LF, CR, LINE SEPARATOR and PARAGRAPH SEPARATOR (CRLF counts once).
 _JS_LINE_TERMINATORS = "\n\r\N{LINE SEPARATOR}\N{PARAGRAPH SEPARATOR}"
 _JS_LINE_BREAK = re.compile(f"[{_JS_LINE_TERMINATORS}]")
+_JS_REGEX_SPECIAL = re.compile(f"[\\\\\\[\\]/{_JS_LINE_TERMINATORS}]")
 # What can open a string, a template or a comment when the body of a regular expression is read as code.
 _REGEX_BODY_OPENER = re.compile("[\"'`/]")
 _NON_SPACE = re.compile(r"\S")
@@ -126,6 +130,13 @@ def _property_name_start(text: str, pos: int) -> int:
     return -1
 
 
+def _skip_js_regex_flags(text: str, pos: int) -> int:
+    size = len(text)
+    while pos < size and (text[pos].isalnum() or text[pos] in "_$"):
+        pos += 1
+    return pos
+
+
 def _javascript_regex_end(text: str, start: int, budget: _LookaheadBudget | None = None) -> int | None:
     """Find the end of a regex literal, honoring escapes and character classes.
 
@@ -138,8 +149,15 @@ def _javascript_regex_end(text: str, start: int, budget: _LookaheadBudget | None
     in_class = False
     end = None
     limit = min(len(text), start + _MAX_REGEX_LITERAL_LENGTH)
-    while pos < limit and text[pos] not in _JS_LINE_TERMINATORS:
+    while pos < limit:
+        hit = _JS_REGEX_SPECIAL.search(text, pos, limit)
+        if hit is None:
+            pos = limit
+            break
+        pos = hit.start()
         char = text[pos]
+        if char in _JS_LINE_TERMINATORS:
+            break
         if char == "\\":
             if pos + 1 >= limit or text[pos + 1] in _JS_LINE_TERMINATORS:
                 break
@@ -150,11 +168,7 @@ def _javascript_regex_end(text: str, start: int, budget: _LookaheadBudget | None
         elif char == "]" and in_class:
             in_class = False
         elif char == "/" and not in_class:
-            pos += 1
-            # Flags are identifiers in the lexical grammar. A later syntax
-            # check can reject duplicates or unsupported flag names.
-            while pos < len(text) and (text[pos].isalnum() or text[pos] in "_$"):
-                pos += 1
+            pos = _skip_js_regex_flags(text, pos + 1)
             end = pos
             break
         pos += 1
@@ -164,32 +178,6 @@ def _javascript_regex_end(text: str, start: int, budget: _LookaheadBudget | None
 
 
 _MAX_TYPE_ARGUMENTS_LENGTH = 1024
-# Deciding whether a "<" opens a JSX element looks ahead over a bounded window. Each look-ahead is
-# cheap, but a file of thousands of "<A>(" would repeat a window of thousands of characters for every
-# one of them. The look-ahead of one walk is therefore charged to an allowance made of a fixed floor
-# plus a multiple of the input length: far more than real components spend (a small fraction of a
-# character per character), and little enough that hostile input ends within a second or so.
-_LOOKAHEAD_FLOOR = 65_536
-_LOOKAHEAD_PER_CHARACTER = 4
-
-
-class _LookaheadBudget:
-    """The look-ahead allowance of one lexical walk; exhausting it raises ``MatchTimeoutError``.
-
-    The connector reports that as an incomplete scan of the file, like the other bounded analyses.
-    The per-file time budget is checked at the same points.
-    """
-
-    __slots__ = ("remaining",)
-
-    def __init__(self, size: int) -> None:
-        self.remaining = _LOOKAHEAD_FLOOR + _LOOKAHEAD_PER_CHARACTER * size
-
-    def spend(self, count: int) -> None:
-        self.remaining -= count
-        if self.remaining < 0:
-            raise MatchTimeoutError("JavaScript lexical analysis look-ahead budget exceeded")
-        pattern_timeout()
 
 
 def _type_arguments_end(text: str, start: int, budget: _LookaheadBudget) -> int | None:
@@ -530,13 +518,7 @@ def _mask_rest(spans: list[tuple[int, int]], text: str, start: int) -> None:
 
 
 def _legacy_fstring_ranges(token: str, base: int, depth: int = 0) -> tuple[list[tuple[int, int]], bool]:
-    """Find executable replacements in a Python 3.11 f-string STRING token.
-
-    Python 3.12+ tokenizes f-string text and expressions independently. Python
-    3.11 returns one STRING token, so mask literal text and recursively inspect
-    replacement expressions, including nested format fields and f-strings.
-    Ambiguous or deeply nested input is masked entirely and marked incomplete.
-    """
+    """Find executable replacements in a Python 3.11 f-string STRING token."""
     if depth > _MAX_FSTRING_DEPTH:
         return [(base, base + len(token))], True
     match = _FSTRING_PREFIX.match(token)
@@ -546,48 +528,77 @@ def _legacy_fstring_ranges(token: str, base: int, depth: int = 0) -> tuple[list[
     body_start, body_end = match.end(), len(token) - len(quote)
     if body_end < body_start or not token.endswith(quote):
         return [(base, base + len(token))], True
-    spans: list[tuple[int, int]] = [(base, base + body_start)]
+    return _LegacyFStringWalker(token, base, body_start, body_end).walk(depth)
 
-    def mask(start: int, end: int) -> None:
+
+class _LegacyFStringWalker:
+    """Bounded scanner for Python 3.11 single-token f-strings."""
+
+    __slots__ = ("base", "body_end", "body_start", "spans", "token")
+
+    def __init__(self, token: str, base: int, body_start: int, body_end: int) -> None:
+        self.token = token
+        self.base = base
+        self.body_start = body_start
+        self.body_end = body_end
+        self.spans: list[tuple[int, int]] = [(base, base + body_start)]
+
+    def walk(self, depth: int) -> tuple[list[tuple[int, int]], bool]:
+        if self._literal(self.body_start, depth, terminates=False) is None:
+            return [(self.base, self.base + len(self.token))], True
+        self._mask(self.body_end, len(self.token))
+        return sorted(self.spans), False
+
+    def _mask(self, start: int, end: int) -> None:
         if end > start:
-            spans.append((base + start, base + end))
+            self.spans.append((self.base + start, self.base + end))
 
-    def quoted(start: int) -> tuple[int, bool, bool] | None:
-        # A replacement field may itself contain a nested f-string. A prefix
-        # must start at a token boundary; ordinary identifiers are not strings.
+    def _quoted(self, start: int) -> tuple[int, bool, bool] | None:
+        token = self.token
         prefix = _STRING_PREFIX.match(token, start)
-        if prefix is None or (start > body_start and (token[start - 1].isalnum() or token[start - 1] == "_")):
+        if prefix is None or (
+            start > self.body_start and (token[start - 1].isalnum() or token[start - 1] == "_")
+        ):
             return None
         delimiter = prefix.group(1)
         i = prefix.end()
-        while i < body_end:
+        while i < self.body_end:
             if token[i] == "\\":
                 i += 2
             elif token.startswith(delimiter, i):
                 return i + len(delimiter), "f" in token[start : prefix.start(1)].lower(), True
             else:
                 i += 1
-        return body_end, False, False
+        return self.body_end, False, False
 
-    def expression(start: int, depth: int) -> int | None:
+    def _consume_quoted_in_expr(self, i: int, depth: int) -> tuple[bool, int | None]:
+        string = self._quoted(i)
+        if string is None:
+            return False, i
+        stop, nested_f, closed = string
+        if not closed:
+            return True, None
+        if nested_f:
+            nested, incomplete = _legacy_fstring_ranges(self.token[i:stop], self.base + i, depth + 1)
+            if incomplete:
+                return True, None
+            self.spans.extend(nested)
+        else:
+            self._mask(i, stop)
+        return True, stop
+
+    def _expression(self, start: int, depth: int) -> int | None:
         if depth > _MAX_FSTRING_DEPTH:
             return None
+        token, body_end = self.token, self.body_end
         brackets: list[str] = []
         i = start
         while i < body_end:
-            string = quoted(i)
-            if string is not None:
-                stop, nested_f, closed = string
-                if not closed:
+            matched_quote, next_i = self._consume_quoted_in_expr(i, depth)
+            if matched_quote:
+                if next_i is None:
                     return None
-                if nested_f:
-                    nested, incomplete = _legacy_fstring_ranges(token[i:stop], base + i, depth + 1)
-                    if incomplete:
-                        return None
-                    spans.extend(nested)
-                else:
-                    mask(i, stop)
-                i = stop
+                i = next_i
                 continue
             char = token[i]
             if char in "([{":
@@ -600,47 +611,42 @@ def _legacy_fstring_ranges(token: str, base: int, depth: int = 0) -> tuple[list[
                 else:
                     return None
             elif not brackets and char == ":":
-                return literal(i, depth + 1, terminates=True)
+                return self._literal(i, depth + 1, terminates=True)
             elif not brackets and char == "!" and i + 1 < body_end and token[i + 1] != "=":
                 if token[i + 1] not in "rsa":
                     return None
-                mask(i, i + 2)
+                self._mask(i, i + 2)
                 i += 1
             i += 1
         return None
 
-    def literal(start: int, depth: int, *, terminates: bool) -> int | None:
+    def _literal(self, start: int, depth: int, *, terminates: bool) -> int | None:
         if depth > _MAX_FSTRING_DEPTH:
             return None
+        token, body_end = self.token, self.body_end
         i = start
         segment = start
         while i < body_end:
             if token[i] == "\\":
-                # Backslash does not escape a replacement-field brace.
                 i += 1 if i + 1 < body_end and token[i + 1] in "{}" else 2
             elif token.startswith("{{", i) or token.startswith("}}", i):
                 i += 2
             elif token[i] == "{":
-                mask(segment, i + 1)
-                replacement_end = expression(i + 1, depth + 1)
+                self._mask(segment, i + 1)
+                replacement_end = self._expression(i + 1, depth + 1)
                 if replacement_end is None:
                     return None
                 i = replacement_end
                 segment = i
-            elif token[i] == "}" and terminates:
-                mask(segment, i + 1)
-                return i + 1
             elif token[i] == "}":
-                return None
+                if not terminates:
+                    return None
+                self._mask(segment, i + 1)
+                return i + 1
             else:
                 i += 1
-        mask(segment, body_end)
+        self._mask(segment, body_end)
         return None if terminates else body_end
-
-    if literal(body_start, depth, terminates=False) is None:
-        return [(base, base + len(token))], True
-    mask(body_end, len(token))
-    return sorted(spans), False
 
 
 def _follows_operand_on_same_line(text: str, pos: int) -> bool:
@@ -712,7 +718,11 @@ class _JavaScriptLexer:
 
     def run(self) -> tuple[list[tuple[int, int]], bool]:
         modes = self.modes
-        i = 0
+        i = 1 if self.text.startswith("\ufeff") else 0
+        if self.text.startswith("#!", i):
+            end = _js_line_end(self.text, i + 2)
+            self.spans.append((i, end))
+            i = end
         while i < self.size:
             mode, depth = modes[-1]
             if mode == "template":
@@ -922,858 +932,184 @@ class _JavaScriptLexer:
 
     def _code(self, i: int, mode: str, depth: int) -> int:
         """Walk code or an expression body, tracking where a regular expression can start."""
-        text, size, jsx, spans, modes = self.text, self.size, self.jsx, self.spans, self.modes
-        can_start_regex, control_pending, control_parens = (
-            self.can_start_regex,
-            self.control_pending,
-            self.control_parens,
-        )
-        member_at = -1  # offset of the name after the latest single `.` or `?.`
-        word_at = word_end = -1  # the latest word that is not a property name
+        text, size = self.text, self.size
+        member_at = -1
+        word_at = word_end = -1
         while i < size:
-            if text.startswith("//", i):
-                end = _js_line_end(text, i + 2)
-                spans.append((i, end))
-                i = end
-            elif text.startswith("/*", i):
-                end = text.find("*/", i + 2)
-                if end < 0:
-                    return self._unterminated(i)
-                spans.append((i, end + 2))
-                i = end + 2
-            elif text[i] in {'"', "'"}:
-                i = self._string(i)
-                can_start_regex[-1] = False
-                control_pending[-1] = False
-            elif text[i] == "/" and can_start_regex[-1]:
-                i = self._regex(i)
-                can_start_regex[-1] = False
-                control_pending[-1] = False
-            elif text[i] == "/":
-                i += 2 if text.startswith("/=", i) else 1
-                can_start_regex[-1] = True
-                control_pending[-1] = False
-            elif text[i] == "`":
-                spans.append((i, i + 1))
-                modes.append(("template", 0))
-                can_start_regex[-1] = False
-                control_pending[-1] = False
+            ch = text[i]
+            if ch in "/\"'":
+                i = self._code_comment_or_literal(i)
+                continue
+            mode_exit = self._code_mode_transition(i, ch, mode, depth, word_at, word_end)
+            if mode_exit is not None:
+                return mode_exit
+            if ch.isalpha() or ch in "_$":
+                i, word_at, word_end = self._code_identifier(i, member_at, word_at, word_end)
+            elif ch.isdigit():
+                i = self._code_number(i)
+            else:
+                i, member_at = self._code_punctuation(i, ch, member_at)
+        return i
+
+    def _code_comment_or_literal(self, i: int) -> int:
+        text = self.text
+        if text.startswith("//", i):
+            end = _js_line_end(text, i + 2)
+            self.spans.append((i, end))
+            return end
+        if text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end < 0:
+                return self._unterminated(i)
+            self.spans.append((i, end + 2))
+            return end + 2
+        if text[i] in {'"', "'"}:
+            next_i = self._string(i)
+            self.can_start_regex[-1] = False
+            self.control_pending[-1] = False
+            return next_i
+        if self.can_start_regex[-1]:
+            next_i = self._regex(i)
+            self.can_start_regex[-1] = False
+            self.control_pending[-1] = False
+            return next_i
+        self.can_start_regex[-1] = True
+        self.control_pending[-1] = False
+        return i + (2 if text.startswith("/=", i) else 1)
+
+    def _code_mode_transition(
+        self, i: int, ch: str, mode: str, depth: int, word_at: int, word_end: int
+    ) -> int | None:
+        if ch == "`":
+            self.spans.append((i, i + 1))
+            self.modes.append(("template", 0))
+            self.can_start_regex[-1] = False
+            self.control_pending[-1] = False
+            return i + 1
+        if mode in {"interpolation", "jsx_expression"}:
+            if ch == "{":
+                self.modes[-1] = (mode, depth + 1)
+                self.can_start_regex[-1] = True
                 return i + 1
-            elif mode in {"interpolation", "jsx_expression"} and text[i] == "{":
-                modes[-1] = (mode, depth + 1)
-                can_start_regex[-1] = True
-                return i + 1
-            elif mode in {"interpolation", "jsx_expression"} and text[i] == "}":
+            if ch == "}":
                 if depth == 1:
                     self._leave_expression(i, mode)
                 else:
-                    modes[-1] = (mode, depth - 1)
-                    can_start_regex[-1] = False
+                    self.modes[-1] = (mode, depth - 1)
+                    self.can_start_regex[-1] = False
                     self._flag_slash_after_brace(i)
                 return i + 1
-            elif (
-                jsx
-                and text[i] == "<"
-                and can_start_regex[-1]
-                # `<<` is one shift token, so `mask<<shift>limit` opens no element.
-                and (i == 0 or text[i - 1] != "<")
-                and (opened := _jsx_open_tag(text, i, self.budget)) is not None
-            ):
-                if self.implicit_jsx and word_at >= 0 and _skip_trivia(text, word_end) == i:
-                    before = text[word_at - 1] if word_at else " "
-                    if (
-                        text[word_at:word_end] not in _ELEMENT_PREFIX_WORDS
-                        or before in "\\}\u200c\u200d"
-                        or ("a" + before).isidentifier()
-                    ):
-                        self.incomplete = True
-                self.pending_jsx_tags.append(opened[0])
-                modes.append(("jsx_tag", i))
-                can_start_regex[-1] = False
-                control_pending[-1] = False
-                return opened[1]
-            elif text[i].isalpha() or text[i] in "_$":
-                start = i
-                i += 1
-                while i < size and (text[i].isalnum() or text[i] in "_$"):
-                    i += 1
-                word = text[start:i]
-                if start == member_at:
-                    # A property name is an operand whatever it is called, so
-                    # `o.of / 1` and `o.for(x) / 2` divide.
-                    can_start_regex[-1] = False
-                    control_pending[-1] = False
-                else:
-                    word_at, word_end = start, i
-                    # `of` is a keyword only after an operand (`for (x of /re/)`);
-                    # where an operand is expected it is an ordinary name.
-                    can_start_regex[-1] = word in _REGEX_PREFIX_WORDS and (
-                        word != "of" or not can_start_regex[-1]
-                    )
-                    control_pending[-1] = word in _CONTROL_HEADS
-                    if word in _AMBIGUOUS_REGEX_WORDS:
-                        following = _skip_trivia(text, i)
-                        if 0 <= following < size and text[following] == "/":
-                            self.incomplete = True
-            elif text[i].isdigit():
-                i += 1
-                while i < size and (text[i].isalnum() or text[i] in "._"):
-                    i += 1
-                can_start_regex[-1] = False
-                control_pending[-1] = False
-            elif text[i] == "(":
-                control_parens[-1].append(control_pending[-1])
-                control_pending[-1] = False
-                can_start_regex[-1] = True
-                i += 1
-            elif text[i] == ")":
-                can_start_regex[-1] = control_parens[-1].pop() if control_parens[-1] else False
-                control_pending[-1] = False
-                i += 1
-            elif text[i] in "[,{":
-                can_start_regex[-1] = True
-                control_pending[-1] = False
-                i += 1
-            elif text[i] in "]}":
-                can_start_regex[-1] = False
-                control_pending[-1] = False
-                if text[i] == "}":
-                    self._flag_slash_after_brace(i)
-                i += 1
-            elif text[i] in "+-" and i + 1 < size and text[i + 1] == text[i]:
-                # ++/-- in an expression are postfix; in expression-start position
-                # they are prefix operators.
-                control_pending[-1] = False
-                i += 2
-            elif (
-                text[i] == "!"
-                and self.typescript
-                and not can_start_regex[-1]
-                and not text.startswith("!=", i)
-                and _follows_operand_on_same_line(text, i)
-            ):
-                # A TypeScript non-null assertion (`idle! / step`) ends an operand, so the slash
-                # after it divides. It must follow its operand on the same line, and not a "}".
-                control_pending[-1] = False
-                i += 1
-            elif text[i] in ";:=!?%~^&|*<>+-":
-                can_start_regex[-1] = True
-                control_pending[-1] = False
-                i += 1
-            elif text[i] == ".":
-                control_pending[-1] = False
-                can_start_regex[-1] = False
-                i += 1
-                if i < size and (text[i].isalpha() or text[i] in "_$"):
-                    member_at = i  # the usual `a.b`
-                elif text.startswith("..", i):
-                    # Spread: an expression, possibly a regular expression, follows.
-                    can_start_regex[-1] = True
-                    i += 2
-                else:
-                    member_at = _property_name_start(text, i)
-            else:
-                if not text[i].isspace():
-                    control_pending[-1] = False
-                i += 1
-        return i
-
-
-@dataclass
-class _Literal:
-    start: int
-    close: str
-    escaped: bool = True
-    verbatim: bool = False
-    interpolation: str = ""
-    multiline: bool = False
-    raw_braces: int = 0  # Number of $ characters before a C# raw string.
-
-
-@dataclass
-class _Expression:
-    close: str
-    depth: int = 1
-
-
-# Where a ``//`` or ``#`` comment ends. One search per comment finds its end: a pattern that scanned
-# ahead for a terminator and then looked for an earlier escape would rescan the rest of the file for
-# every comment that an escape ends early.
-_COMMENT_END_LF = re.compile("\n")
-_COMMENT_END_CR = re.compile("[\n\r]")
-# C# new-line characters also include NEL, LINE SEPARATOR and PARAGRAPH SEPARATOR.
-_COMMENT_END_UNICODE = re.compile("[\n\r\x85\N{LINE SEPARATOR}\N{PARAGRAPH SEPARATOR}]")
-# javac translates Unicode escapes before it lexes (JLS 3.3): a backslash preceded by an even number of
-# backslashes, one or more "u" and four hex digits. A run of backslashes is matched only from its start
-# and possessively, so the search is linear however long the run.
-_JAVA_UNICODE_ESCAPE = re.compile(r"(?<!\\)(\\++)u++([0-9A-Fa-f]{4})")
-# A PHP line comment also ends at a closing tag: `// note ?> html <?php code();` leaves PHP mode.
-_COMMENT_END_PHP = re.compile(r"[\n\r]|\?>")
-# Rust raw strings: r"", byte br"" and C cr"" (Rust 1.77), with up to 255 "#".
-_RUST_RAW = re.compile(r'(?:br|rb|cr|r)(#{0,255})"')
-# A Rust character escape longer than two characters: \x7F, or \u{201C} with any "_" separators
-# (\u{1_F600}). The class excludes quotes, so scans from different quotes never overlap.
-_RUST_LONG_CHAR_ESCAPE = re.compile(r"\\x[0-9A-Fa-f]{2}|\\u\{[0-9A-Fa-f_]*+\}")
-# An F# character literal: one character, a simple escape, or a unicode/trigraph escape.
-_FSHARP_CHAR = re.compile(
-    r"'(?:[^\\'\r\n]|\\(?:u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|x[0-9A-Fa-f]{2}|\d{3}|[^\r\n]))'"
-)
-# A Swift raw string opens with 1-255 "#" and a quote. Possessive, so that a long run of "#" costs one
-# bounded pass at each position in C instead of 255 steps of Python (13 s for a megabyte of "#").
-_SWIFT_RAW_OPEN = re.compile(r'#{1,255}+(?=")')
-_RUBY_HEREDOC = re.compile(r"<<[-~]?(['\"]?)([A-Za-z_]\w*)\1")
-_PHP_HEREDOC = re.compile(r"<<<[ \t]*(['\"]?)([A-Za-z_]\w*)\1")
-_GO_IMPORT_BLOCK = re.compile(r"import\s*\(")
-_MAX_GO_IMPORT_PREFIX = 4096
-_RUBY_PERCENT_PAIRS = {"{": "}", "[": "]", "(": ")", "<": ">"}
-# Languages whose string literals can carry a prefix (see ``_literal_prefix``).
-_PREFIXED_LITERALS = frozenset({"dotnet", "dart", "rust", "swift"})
-
-
-def _comment_end_pattern(language: str, dialect: str | None) -> re.Pattern[str]:
-    """Return the pattern that finds where a ``//`` or ``#`` comment in ``language`` ends.
-
-    Go, Rust and Ruby compilers treat a bare CR as white space; the others end the
-    comment there, and C# also at NEL and the Unicode line and paragraph separators.
-    """
-    if language in {"go", "rust", "ruby"}:
-        return _COMMENT_END_LF
-    if language == "dotnet":
-        return _COMMENT_END_UNICODE
-    if language == "php":
-        return _COMMENT_END_PHP
-    # Java's escaped line breaks (`// note \u000a import x;`) are translated before lexing
-    # (_translated_java_ranges), so the comment then ends at a real one.
-    return _COMMENT_END_CR
-
-
-def _ruby_percent_delimiter(text: str, start: int) -> bool:
-    if start + 2 >= len(text) or not text.startswith(("%q", "%Q"), start):
-        return False
-    delimiter = text[start + 2]
-    # Ruby's percent strings need an immediately following non-alphanumeric
-    # delimiter. Do not interpret an adjacent identifier/modulo as a string.
-    if start and (text[start - 1].isalnum() or text[start - 1] in "_$.)]}"):
-        return False
-    return delimiter.isascii() and not delimiter.isalnum() and not delimiter.isspace() and delimiter != "\\"
-
-
-def _ruby_percent_string_end(text: str, start: int) -> tuple[int, bool]:
-    """Return end and certainty for delimited %q/%Q Ruby strings.
-
-    %q is inert even when it contains interpolation syntax. %Q can contain
-    executable interpolation; mask through EOF and mark incomplete instead of
-    claiming a code finding or a complete scan without parsing that expression.
-    """
-    opener = text[start + 2]
-    closer = _RUBY_PERCENT_PAIRS.get(opener, opener)
-    depth = 1
-    i = start + 3
-    while i < len(text):
-        if text[i] == "\\":
-            i += 2
-            continue
-        if text.startswith("#{", i) and text[start + 1] == "Q":
-            return len(text), False
-        if opener != closer and text[i] == opener:
-            depth += 1
-        elif text[i] == closer:
-            depth -= 1
-            if depth == 0:
-                return i + 1, True
-        i += 1
-    return len(text), False
-
-
-def _other_source_ranges(text: str, language: str, dialect: str | None) -> tuple[list[tuple[int, int]], bool]:
-    """Mask inert text in source with a bounded lexical walk, preserving offsets.
-
-    This is a lexical filter, not a language parser. Interpolation expressions
-    remain executable, and an unterminated comment/literal marks the source
-    incomplete. Go imports are special: their signatures start at the opening
-    quote of the import path, so those quoted paths stay visible to matching.
-    """
-    if language == "java" and dialect == ".java" and "\\u" in text:
-        translation = _java_unicode_translation(text)
-        if translation is not None:
-            return _translated_java_ranges(text, *translation)
-    if language == "php" and "#[" in text:
-        return _php_ranges(text, dialect)
-    return _SourceLexer(text, language, dialect).run()
-
-
-def _php_ranges(text: str, dialect: str | None) -> tuple[list[tuple[int, int]], bool]:
-    """Lex PHP with "#[" read as a PHP 8 attribute and as the line comment it is before PHP 8.
-
-    The scanner cannot tell which version runs a file, and the readings can mask different code: in
-    `#[TODO] don't call this`, the apostrophe opens a string in the PHP 8 reading that a later one closes,
-    and a file can even be valid in both versions with code that only PHP 7 runs inside a PHP 8
-    attribute's string. Only what both readings mask stays masked. When the PHP 7 reading leaves a string
-    or a here-document open at the end of the file and the PHP 8 reading does not, PHP 7 cannot run the
-    file and the PHP 8 reading is used alone (a multi-line attribute string). The reverse is not trusted:
-    a PHP 8 construct this lexer misreads can leave the PHP 8 reading open, so the walk stays incomplete.
-    """
-    attributes = _SourceLexer(text, "php", dialect)
-    spans, incomplete = attributes.run()
-    comments = _SourceLexer(text, "php", dialect, php_attributes=False)
-    comment_spans, comment_incomplete = comments.run()
-    if comment_spans == spans:
-        return spans, incomplete or comment_incomplete
-    if comments.unterminated_literal and not attributes.unterminated_literal:
-        return spans, incomplete
-    return _common_spans(spans, comment_spans), incomplete or comment_incomplete
-
-
-def _merged_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    merged: list[tuple[int, int]] = []
-    for start, end in sorted(spans):
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-        else:
-            merged.append((start, end))
-    return merged
-
-
-def _common_spans(first: list[tuple[int, int]], second: list[tuple[int, int]]) -> list[tuple[int, int]]:
-    """Return the sorted spans of the text that both ``first`` and ``second`` mask."""
-    first, second = _merged_spans(first), _merged_spans(second)
-    common: list[tuple[int, int]] = []
-    i = j = 0
-    while i < len(first) and j < len(second):
-        start, end = max(first[i][0], second[j][0]), min(first[i][1], second[j][1])
-        if start < end:
-            common.append((start, end))
-        if first[i][1] < second[j][1]:
-            i += 1
-        else:
-            j += 1
-    return common
-
-
-def _java_unicode_translation(text: str) -> tuple[str, list[int], list[int]] | None:
-    """Translate Java Unicode escapes as javac does before it lexes; None when there are none.
-
-    Returns the translated text, the offset in ``text`` of each translated
-    character followed by ``len(text)``, and the translated offsets of the
-    characters that escapes produced. A character an escape produces does not
-    start another escape (``\\u005cu0041`` is a backslash, then ``u0041``).
-    """
-    pieces: list[str] = []
-    origin: list[int] = []
-    produced: list[int] = []
-    previous = 0
-    for match in _JAVA_UNICODE_ESCAPE.finditer(text):
-        if not len(match[1]) % 2:
-            continue  # the backslash before "u" is escaped by the one before it
-        start = match.end(1) - 1
-        pieces.append(text[previous:start])
-        origin.extend(range(previous, start))
-        produced.append(len(origin))
-        pieces.append(chr(int(match[2], 16)))
-        origin.append(start)
-        previous = match.end()
-    if not produced:
+        if ch == "<" and self.jsx:
+            return self._code_jsx_open(i, word_at, word_end)
         return None
-    pieces.append(text[previous:])
-    origin.extend(range(previous, len(text) + 1))
-    return "".join(pieces), origin, produced
 
-
-def _translated_java_ranges(
-    text: str, translated: str, origin: list[int], produced: list[int]
-) -> tuple[list[tuple[int, int]], bool]:
-    """Lex the translated source, as javac reads it, and map its spans back onto ``text``.
-
-    ``\\u002a/`` closes a block comment, ``\\u0022`` a string and ``\\u000a`` a line
-    comment: read as written, each would mask the code after it. Matchers still
-    read ``text`` as written, so an escape that spells a printable ASCII
-    character in code (``\\u0069mport``) hides that code from them: the lexical
-    analysis is incomplete. Escapes inside literals and comments, of blanks and
-    of other characters (``caf\\u00e9``) need nothing.
-    """
-    lexer = _SourceLexer(translated, "java", ".java")
-    spans, incomplete = lexer.run()
-    starts = [start for start, _ in spans]
-    for position in produced:
-        character = translated[position]
-        if character.isascii() and not character.isspace():
-            index = bisect_right(starts, position) - 1
-            if index < 0 or position >= spans[index][1]:
-                incomplete = True
-                break
-    return [(origin[start], origin[end]) for start, end in spans], incomplete
-
-
-def _block_comment_end(text: str, start: int, opener: str, closer: str, *, nested: bool) -> tuple[int, bool]:
-    """Return the end of the block comment opened at ``start`` and whether it closed."""
-    depth = 1
-    j = start + len(opener)
-    size = len(text)
-    while j < size and depth:
-        if nested and text.startswith(opener, j):
-            depth += 1
-            j += len(opener)
-        elif text.startswith(closer, j):
-            depth -= 1
-            j += len(closer)
-        else:
-            j += 1
-    return j, not depth
-
-
-def _literal_prefix(text: str, i: int, language: str) -> str:
-    """Return the string prefix (C# ``$@``, Dart ``r``, Rust ``b``, Swift ``#``) at ``i``, if any."""
-    if language == "dotnet":
-        for candidate in ("$@", "@$", "@", "$"):
-            if text.startswith(candidate + '"', i):
-                return candidate
-    elif language == "dart" and text.startswith(("r'", 'r"'), i):
-        return "r"
-    elif language == "rust" and text.startswith(('b"', "b'"), i):
-        return "b"
-    elif language == "swift" and text[i] == "#":
-        raw = _SWIFT_RAW_OPEN.match(text, i)
-        if raw is not None:
-            return raw.group()
-    return ""
-
-
-# A C# raw string encloses any run of quotes shorter than its delimiter.
-# Consume each run only once, even when a large delimiter almost matches.
-_CSHARP_QUOTE_RUN = re.compile('"+')
-_CSHARP_BRACE_RUN = re.compile(r"\{+|\}+")
-
-
-def _open_literal(
-    text: str,
-    i: int,
-    q: int,
-    prefix: str,
-    language: str,
-    dialect: str | None,
-) -> tuple[_Literal, int]:
-    """Return the literal opened by ``prefix`` at ``i`` and the quote at ``q``, and the index after it."""
-    quote = text[q]
-    # C# raw strings open with at least three quotes and no "@". `@"""x"" y"` is a verbatim string whose
-    # text starts with an escaped quote.
-    verbatim_dotnet = language == "dotnet" and "@" in prefix
-    triple = (
-        quote == '"'
-        and language in {"java", "dotnet", "swift", "dart", "ruby"}
-        and text.startswith('"""', q)
-        and not verbatim_dotnet
-    )
-    if quote == "'" and language in {"dart", "ruby"} and text.startswith("'''", q):
-        triple = True
-    opener = quote * (3 if triple else 1)
-    raw_braces = 0
-    if triple and language == "dotnet" and dialect == ".cs":
-        run = _CSHARP_QUOTE_RUN.match(text, q)
-        assert run is not None
-        opener = run.group()
-        if prefix == "$":
-            # _literal_prefix recognizes the final $ immediately before the
-            # quotes. Count the whole run once, after seeing the delimiter.
-            while i and text[i - 1] == "$":
-                i -= 1
-            raw_braces = q - i
-    close = opener + (prefix if language == "swift" and prefix.startswith("#") else "")
-    interpolation = ""
-    if (language == "dart" and prefix != "r") or dialect in {".kt", ".kts"}:
-        interpolation = "${"
-    elif language == "swift":
-        interpolation = "\\" + prefix + "(" if prefix.startswith("#") else "\\("
-    elif language == "dotnet" and "$" in prefix:
-        interpolation = "{"
-    elif language == "ruby" and quote == '"':
-        interpolation = "#{"
-    literal = _Literal(
-        i,
-        close,
-        escaped=quote != "`"
-        and not (prefix == "r" or "@" in prefix or prefix.startswith("#") or triple and language == "dotnet"),
-        verbatim="@" in prefix,
-        interpolation=interpolation,
-        raw_braces=raw_braces,
-        multiline=triple or quote == "`" or "@" in prefix or _spans_lines(quote, language, dialect),
-    )
-    return literal, q + len(opener)
-
-
-def _spans_lines(quote: str, language: str, dialect: str | None) -> bool:
-    """Whether an ordinary (single-quote or double-quote) literal of ``language`` may contain a line break.
-
-    Rust and PHP strings and F# strings run on across lines. Java, C#, Swift, Dart, Kotlin and Go
-    interpreted strings do not, so a line break there still ends the walk as ambiguous. Ruby strings
-    can span lines too, but the walk cannot yet tell its quote characters from those of a regular
-    expression literal, `$'` or `?'`, so a Ruby literal that runs past a line break stays ambiguous.
-    """
-    if language == "rust":
-        return quote == '"'
-    if language == "php":
-        return quote in {'"', "'"}
-    return language == "dotnet" and dialect == ".fs" and quote == '"'
-
-
-class _SourceLexer:
-    """One bounded lexical walk for ``_other_source_ranges``.
-
-    ``run`` dispatches on the innermost mode; each mode method consumes input
-    until the mode stack changes and returns the next index. ``stopped`` is
-    set when an unterminated comment or literal masks the rest of the source.
-    """
-
-    __slots__ = (
-        "comment_end",
-        "dialect",
-        "go_import_block",
-        "heredocs",
-        "incomplete",
-        "language",
-        "line_checked_through",
-        "line_start",
-        "modes",
-        "php_attributes",
-        "php_code",
-        "size",
-        "spans",
-        "stopped",
-        "text",
-    )
-
-    def __init__(self, text: str, language: str, dialect: str | None, *, php_attributes: bool = True) -> None:
-        self.text = text
-        self.size = len(text)
-        self.language = language
-        self.dialect = dialect
-        self.comment_end = _comment_end_pattern(language, dialect)
-        self.spans: list[tuple[int, int]] = []
-        self.modes: list[_Literal | _Expression] = []
-        self.incomplete = False
-        self.stopped = False
-        self.go_import_block = False
-        self.heredocs: list[str] = []
-        self.line_start = 0
-        self.line_checked_through = 0
-        # A PHP source file can be an HTML-only template. Enter code mode only at
-        # an opening tag, including the short echo form (<?=).
-        self.php_code = language != "php"
-        # Whether "#[" opens a PHP 8 attribute rather than a line comment (see ``_php_ranges``).
-        self.php_attributes = php_attributes
-
-    def run(self) -> tuple[list[tuple[int, int]], bool]:
-        modes = self.modes
-        i = 0
-        while i < self.size:
-            mode = modes[-1] if modes else None
-            if self.language == "php" and not self.php_code:
-                i = self._php_template(i)
-            elif isinstance(mode, _Literal):
-                i = self._literal(i, mode)
-            else:
-                i = self._code(i, mode)
-            if self.stopped:
-                return self.spans, True
-        if modes or self.heredocs:
-            self.incomplete = True
-            for mode in modes:
-                if isinstance(mode, _Literal):
-                    self.spans.append((mode.start, self.size))
-        return sorted(self.spans), self.incomplete
-
-    @property
-    def unterminated_literal(self) -> bool:
-        """Whether the finished walk left a literal or a here-document open at the end of the input."""
-        return bool(self.heredocs) or any(isinstance(mode, _Literal) for mode in self.modes)
-
-    def _mask(self, start: int, end: int, closed: bool) -> int:
-        """Mask an inert construct; one that never closes stops the walk."""
-        self.spans.append((start, end))
-        if closed:
-            return end
-        self.stopped = True
-        return self.size
-
-    def _line_before(self, index: int) -> str | None:
-        # Check only source not visited by the preceding Go quote. Repeated
-        # quotes on a very long line must not repeatedly scan/copy its prefix.
-        newline = self.text.rfind("\n", self.line_checked_through, index)
-        if newline >= 0:
-            self.line_start = newline + 1
-        self.line_checked_through = index
-        if index - self.line_start > _MAX_GO_IMPORT_PREFIX:
-            prefix = self.text[self.line_start : self.line_start + _MAX_GO_IMPORT_PREFIX]
-            if prefix.isspace() or re.match(r"\s*import\b", prefix):
-                self.incomplete = True  # Too long to classify as a Go import safely.
+    def _code_jsx_open(self, i: int, word_at: int, word_end: int) -> int | None:
+        text = self.text
+        if not self.can_start_regex[-1] or (i > 0 and text[i - 1] == "<"):
             return None
-        return self.text[self.line_start : index]
-
-    def _line_comment_end(self, start: int) -> int:
-        """Return where the ``//`` or ``#`` comment at ``start`` ends: at its language's first line break."""
-        match = self.comment_end.search(self.text, start)
-        return self.size if match is None else match.start()
-
-    def _php_template(self, i: int) -> int:
-        """Mask template text up to and including the next PHP opening tag."""
-        opening = self.text.find("<?", i)
-        if opening < 0:
-            self.spans.append((i, self.size))
-            return self.size
-        self.spans.append((i, opening + 2))
-        self.php_code = True
-        return opening + 2
-
-    def _end_interpolation(self, i: int) -> int:
-        """Close the innermost expression and resume its literal after the delimiter."""
-        self.modes.pop()
-        literal = self.modes[-1]
-        assert isinstance(literal, _Literal)
-        end = i + 1
-        if literal.raw_braces:
-            run = _CSHARP_BRACE_RUN.match(self.text, i)
-            assert run is not None
-            end = run.end()
-            if not literal.raw_braces <= end - i < 2 * literal.raw_braces:
+        opened = _jsx_open_tag(text, i, self.budget)
+        if opened is None:
+            return None
+        if self.implicit_jsx and word_at >= 0 and _skip_trivia(text, word_end) == i:
+            before = text[word_at - 1] if word_at else " "
+            if (
+                text[word_at:word_end] not in _ELEMENT_PREFIX_WORDS
+                or before in "\\}\u200c\u200d"
+                or ("a" + before).isidentifier()
+            ):
                 self.incomplete = True
-        self.spans.append((i, end))
-        literal.start = end
-        return end
+        self.pending_jsx_tags.append(opened[0])
+        self.modes.append(("jsx_tag", i))
+        self.can_start_regex[-1] = False
+        self.control_pending[-1] = False
+        return opened[1]
 
-    def _literal(self, i: int, mode: _Literal) -> int:
-        """Walk literal text to its close or to the start of an interpolation expression."""
+    def _code_identifier(
+        self, start: int, member_at: int, word_at: int, word_end: int
+    ) -> tuple[int, int, int]:
         text, size = self.text, self.size
-        while i < size:
-            if mode.raw_braces and text[i] in "{}":
-                # With N dollar signs, fewer than N braces are literal. Up to
-                # N-1 literal braces may adjoin the interpolation delimiter.
-                run = _CSHARP_BRACE_RUN.match(text, i)
-                assert run is not None
-                width = run.end() - i
-                if width < mode.raw_braces:
-                    i = run.end()
-                    continue
-                if width >= 2 * mode.raw_braces or text[i] == "}":
-                    self.incomplete = True
-                if text[i] == "}":
-                    i = run.end()
-                    continue
-                self.spans.append((mode.start, run.end()))
-                self.modes.append(_Expression("}"))
-                return run.end()
-            if mode.interpolation and text.startswith(mode.interpolation, i):
-                # In C# escaped braces are text, not interpolation delimiters.
-                if mode.interpolation == "{" and text.startswith("{{", i):
-                    i += 2
-                    continue
-                end = i + len(mode.interpolation)
-                self.spans.append((mode.start, end))
-                self.modes.append(_Expression(")" if mode.interpolation.endswith("(") else "}"))
-                return end
-            if mode.verbatim and text.startswith('""', i) and mode.close == '"':
-                i += 2
-            elif mode.escaped and text[i] == "\\":
-                i = min(size, i + 2)
-            elif text[i] == '"' and self.dialect == ".cs" and mode.close.startswith('"""'):
-                run = _CSHARP_QUOTE_RUN.match(text, i)
-                assert run is not None
-                width = run.end() - i
-                if width < len(mode.close):
-                    i = run.end()
-                    continue
-                if width > len(mode.close):
-                    self.incomplete = True
-                self.spans.append((mode.start, run.end()))
-                self.modes.pop()
-                return run.end()
-            elif text.startswith(mode.close, i):
-                end = i + len(mode.close)
-                self.spans.append((mode.start, end))
-                self.modes.pop()
-                return end
-            elif not mode.multiline and text[i] in "\r\n":
-                self.spans.append((mode.start, i))
-                self.modes.pop()
-                self.incomplete = True
-                return i
-            else:
-                i += 1
-        return i
-
-    def _heredoc_line(self, i: int) -> int:
-        """Mask one here-document line starting at ``i``; the pending marker's line closes it."""
-        text, size, language, heredocs = self.text, self.size, self.language, self.heredocs
-        marker = heredocs[0]
-        end = text.find("\n", i)
-        end = size if end < 0 else end
-        line = text[i:end]
-        # Since PHP 7.3 the closing marker may be indented, and code may follow it on its line (`EOT)];`):
-        # it closes wherever it is not followed by a character that continues a name.
-        closing = (
-            re.compile(r"[ \t]*" + re.escape(marker) + r"(?![0-9A-Za-z_\x80-\U0010ffff])").match(text, i, end)
-            if language == "php"
-            else None
-        )
-        if closing is not None:
-            heredocs.pop(0)
-            self.spans.append((i, closing.end()))
-            return closing.end()
-        if language == "ruby" and line.strip() == marker:
-            heredocs.pop(0)
-        elif (language == "ruby" and "#{" in line) or (language == "php" and ("${" in line or "{$" in line)):
-            # Interpolation inside a here-document needs language parsing.
-            # Preserve the conservative mask and report incomplete analysis.
-            self.incomplete = True
-        self.spans.append((i, end))
-        if end < size:
-            return end + 1
-        self.incomplete |= bool(heredocs)
-        return end
-
-    def _quote(self, i: int, q: int, prefix: str) -> tuple[int, bool]:
-        """Handle the quote at ``q``; return the next index and whether a literal opened."""
-        text, size, language = self.text, self.size, self.language
-        quote = text[q]
-        if quote == "`" and language != "go":
-            return i + 1, False
-        if quote == "'" and language == "dotnet" and self.dialect == ".fs":
-            # F# writes a type variable as 'T and may prime an identifier (type', x'): neither is a
-            # character literal, which holds one character or an escape and closes on the same line.
-            if q > 0 and (text[q - 1].isalnum() or text[q - 1] in "_'"):
-                return i + 1, False
-            if _FSHARP_CHAR.match(text, q) is None:
-                return i + 1, False
-        if quote == "'" and language == "rust":
-            # A lifetime ('a or 'static) is code. Rust character literals
-            # contain exactly one character or one escape: \n, \x7F or \u{201C}.
-            char = q + 1
-            escape = _RUST_LONG_CHAR_ESCAPE.match(text, char)
-            if escape:
-                char = escape.end()
-            else:
-                char += 2 if char < size and text[char] == "\\" else 1
-            if char >= size or text[char] != "'":
-                return i + 1, False
-        if quote == '"' and language == "go":
-            before = self._line_before(i)
-            if before is not None and (
-                re.fullmatch(r"\s*import\s+(?:[\w.]+\s+)?", before)
-                or (self.go_import_block and re.fullmatch(r"\s*(?:[\w.]+\s*)?", before))
-            ):
-                i = q + 1
-                while i < size and text[i] != '"' and text[i] not in "\r\n":
-                    i += 2 if text[i] == "\\" else 1
-                i += i < size and text[i] == '"'
-                return i, False
-        literal, end = _open_literal(text, i, q, prefix, language, self.dialect)
-        self.modes.append(literal)
-        return end, True
-
-    def _code(self, i: int, mode: _Expression | None) -> int:
-        """Walk code or an interpolation expression until a literal opens, it closes or PHP code ends."""
-        text, size, language, dialect = self.text, self.size, self.language, self.dialect
-        spans, heredocs = self.spans, self.heredocs
-        while i < size:
-            if mode is not None:
-                if text[i] == mode.close:
-                    mode.depth -= 1
-                    if not mode.depth:
-                        return self._end_interpolation(i)
-                    i += 1
-                    continue
-                if text[i] == ("(" if mode.close == ")" else "{"):
-                    mode.depth += 1
-                    i += 1
-                    continue
-
-            if heredocs and (i == 0 or text[i - 1] == "\n"):
-                i = self._heredoc_line(i)
-                continue
-
-            if language == "php" and text.startswith("?>", i):
-                spans.append((i, i + 2))
-                self.php_code = False
-                return i + 2
-
-            if (
-                language == "ruby"
-                and (i == 0 or text[i - 1] == "\n")
-                and text.startswith("=begin", i)
-                and (i + 6 == size or text[i + 6].isspace())
-            ):
-                # Search from a position instead of slicing: a file of many short
-                # blocks would otherwise copy the remainder for each one (quadratic).
-                end_marker = _RUBY_BLOCK_END.search(text, i + 6)
-                if end_marker is None:
-                    return self._mask(i, size, False)
-                i = self._mask(i, end_marker.end(), True)
-                continue
-
-            if language == "ruby" and text.startswith("<<", i):
-                heredoc = _RUBY_HEREDOC.match(text, i)
-                if heredoc:
-                    heredocs.append(heredoc.group(2))
-                    i = heredoc.end()
-                    continue
-
-            if language == "ruby" and _ruby_percent_delimiter(text, i):
-                i = self._mask(i, *_ruby_percent_string_end(text, i))
-                continue
-
-            if language == "php" and text.startswith("<<<", i):
-                heredoc = _PHP_HEREDOC.match(text, i)
-                if heredoc:
-                    heredocs.append(heredoc.group(2))
-                    i = heredoc.end()
-                    continue
-
-            if (
-                language == "go"
-                and text.startswith("import", i)
-                and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_"))
-            ):
-                match = _GO_IMPORT_BLOCK.match(text, i)
-                if match:
-                    self.go_import_block = True
-                    i = match.end()
-                    continue
-            if language == "go" and self.go_import_block and text[i] == ")":
-                self.go_import_block = False
-
-            if dialect == ".fs" and text.startswith("(*", i):
-                i = self._mask(i, *_block_comment_end(text, i, "(*", "*)", nested=True))
-                continue
-
-            if (language != "ruby" and text.startswith("//", i)) or (
-                language in {"ruby", "php"}
-                and text[i] == "#"
-                # PHP 8 opens an attribute with "#[": code, and its strings can span lines.
-                and not (language == "php" and self.php_attributes and text.startswith("#[", i))
-            ):
-                end = self._line_comment_end(i)
-                spans.append((i, end))
-                i = end
-                continue
-            if language != "ruby" and text.startswith("/*", i):
-                nested = language in {"rust", "swift", "dart"} or dialect in {".kt", ".kts", ".scala"}
-                i = self._mask(i, *_block_comment_end(text, i, "/*", "*/", nested=nested))
-                continue
-
-            if language == "rust" and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
-                raw = _RUST_RAW.match(text, i)
-                if raw:
-                    close = '"' + raw.group(1)
-                    end = text.find(close, raw.end())
-                    if end < 0:
-                        return self._mask(i, size, False)
-                    i = self._mask(i, end + len(close), True)
-                    continue
-
-            prefix = _literal_prefix(text, i, language) if language in _PREFIXED_LITERALS else ""
-            q = i + len(prefix)
-            if q < size and text[q] in {'"', "'", "`"}:
-                i, opened = self._quote(i, q, prefix)
-                if opened:
-                    return i
-                continue
+        i = start + 1
+        while i < size and (text[i].isalnum() or text[i] in "_$"):
             i += 1
+        word = text[start:i]
+        if start == member_at:
+            self.can_start_regex[-1] = False
+            self.control_pending[-1] = False
+            return i, word_at, word_end
+        self.can_start_regex[-1] = word in _REGEX_PREFIX_WORDS and (
+            word != "of" or not self.can_start_regex[-1]
+        )
+        self.control_pending[-1] = word in _CONTROL_HEADS
+        if word in _AMBIGUOUS_REGEX_WORDS:
+            following = _skip_trivia(text, i)
+            if 0 <= following < size and text[following] == "/":
+                self.incomplete = True
+        return i, start, i
+
+    def _code_number(self, i: int) -> int:
+        text, size = self.text, self.size
+        i += 1
+        while i < size and (text[i].isalnum() or text[i] in "._"):
+            i += 1
+        self.can_start_regex[-1] = False
+        self.control_pending[-1] = False
         return i
+
+    def _code_punctuation(self, i: int, ch: str, member_at: int) -> tuple[int, int]:
+        size = self.size
+        if ch == "(":
+            self.control_parens[-1].append(self.control_pending[-1])
+            self.control_pending[-1] = False
+            self.can_start_regex[-1] = True
+            return i + 1, member_at
+        if ch == ")":
+            self.can_start_regex[-1] = self.control_parens[-1].pop() if self.control_parens[-1] else False
+            self.control_pending[-1] = False
+            return i + 1, member_at
+        if ch in "[,{":
+            self.can_start_regex[-1] = True
+            self.control_pending[-1] = False
+            return i + 1, member_at
+        if ch in "]}":
+            self.can_start_regex[-1] = False
+            self.control_pending[-1] = False
+            if ch == "}":
+                self._flag_slash_after_brace(i)
+            return i + 1, member_at
+        if ch == ".":
+            return self._code_dot(i)
+        return self._code_operator_or_other(i, ch, size), member_at
+
+    def _code_dot(self, i: int) -> tuple[int, int]:
+        text, size = self.text, self.size
+        self.control_pending[-1] = False
+        self.can_start_regex[-1] = False
+        i += 1
+        if i < size and (text[i].isalpha() or text[i] in "_$"):
+            return i, i
+        if text.startswith("..", i):
+            self.can_start_regex[-1] = True
+            return i + 2, -1
+        return i, _property_name_start(text, i)
+
+    def _code_operator_or_other(self, i: int, ch: str, size: int) -> int:
+        text = self.text
+        if ch in "+-" and i + 1 < size and text[i + 1] == ch:
+            self.control_pending[-1] = False
+            return i + 2
+        if (
+            ch == "!"
+            and self.typescript
+            and not self.can_start_regex[-1]
+            and not text.startswith("!=", i)
+            and _follows_operand_on_same_line(text, i)
+        ):
+            self.control_pending[-1] = False
+            return i + 1
+        if ch in ";:=!?%~^&|*<>+-":
+            self.can_start_regex[-1] = True
+            self.control_pending[-1] = False
+            return i + 1
+        if not ch.isspace():
+            self.control_pending[-1] = False
+        return i + 1
