@@ -419,8 +419,10 @@ prevent silent runtime artifact substitution; they do not establish that a
 dependency is safe.
 
 Regenerate intentionally in a clean Linux environment with Python 3.12 and
-`pip-tools==7.5.3`, review the dependency diff and advisory results, and let every
-CI matrix job verify the result:
+`pip==26.3` and `pip-tools==7.7.0`. The previous `pip-tools==7.5.3` builder
+imports a private symbol missing from pip 26.3. Use the reviewed uv version
+from the CI lock header. Review the dependency diff and advisory results,
+then let every CI matrix job verify the result.
 
 ```bash
 pip-compile --extra cloud --generate-hashes --strip-extras \
@@ -434,11 +436,19 @@ uv pip compile pyproject.toml --extra dev --universal --generate-hashes \
   --output-file requirements-ci.lock
 ```
 
-Or run `python -m tools.lockfiles refresh --lock ci` (or `--lock runtime`,
-`--lock docs`, `--lock all`), which executes the commands above while preserving
-each lock's reviewed comment header, then runs `python -m tools.lockfiles check`
-(`make lockfiles`, also run pre-install in CI) to verify version, specifier,
-pre-commit hook and SHA-256 digest parity across all combined locks.
+Use `python -m tools.refresh_ci_lock` to preview changes to existing CI
+pins. `python -m tools.lockfiles refresh --lock ci` uses that same resolver
+and review policy, then writes updates. The other choices are `--lock runtime`,
+`--lock docs` and `--lock all`. The tool stages the files and checks them
+together before replacing each changed file. Run it in a clean checkout
+without concurrent edits. If a write is interrupted, review the diff and
+restore the affected files before retrying.
+
+The pre-install `make lockfiles` check accepts numeric release bounds with
+`==`, `!=`, `>=`, `>`, `<=` and `<`. Other direct requirement syntax needs
+review. It checks shared versions, declared requirements, hook versions and
+the presence of SHA-256 digests. The hash-locked install verifies artifact
+bytes. Review the retained header comments for any toolchain changes.
 
 The current CI lock records the reviewed `uv` version in its header. Use a
 different resolver version only as an intentional toolchain change. Use
