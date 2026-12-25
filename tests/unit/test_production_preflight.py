@@ -226,3 +226,73 @@ def test_shell_quoted_output_and_config_paths_are_literal(
     config.mcp_registries = [McpRegistrySource("reviewed", "~/snapshot.json", "0" * 64)]
     with pytest.raises(ConfigValidationError, match="MCP registry snapshots"):
         _validate(config)
+
+
+@pytest.mark.parametrize("field", ["destination", "source", "signature_dirs", "inventory", "ca_bundle"])
+def test_endpoint_inventory_default_home_blocks_colocated_policy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, field: str
+) -> None:
+    home = tmp_path / "operator-home"
+    home.mkdir()
+    outside = tmp_path / "external"
+    outside.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    policy_file = home / "private-policy.yaml"
+    policy_file.write_text("agents: []\n")
+    config = ScanConfig(connectors=[ConnectorSpec("endpoint.inventory")])
+    destination: str | None = str(outside / "report.json")
+    if field == "destination":
+        destination = str(home / "report.json")
+    elif field == "source":
+        config.source = str(policy_file)
+    elif field == "signature_dirs":
+        config.signature_dirs = [str(home / "signatures")]
+    elif field == "inventory":
+        config.inventory = [str(policy_file)]
+    else:
+        config.connectors.append(ConnectorSpec("identity.jwt", {"ca_bundle": str(policy_file)}))
+    with pytest.raises(ConfigValidationError, match="scanned paths") as error:
+        _validate(config, destination=destination)
+    assert str(tmp_path) not in str(error.value) and home.name not in str(error.value)
+
+
+def test_endpoint_inventory_default_home_allows_external_policy_and_offline_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    outside = tmp_path / "outside"
+    home.mkdir()
+    outside.mkdir()
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
+    (outside / "approvals.yaml").write_text("agents: []\n")
+    config = ScanConfig(
+        connectors=[ConnectorSpec("endpoint.inventory")],
+        source=str(outside / "scan.yaml"),
+        inventory=[str(outside / "approvals.yaml")],
+    )
+    _validate(config, destination=str(outside / "report.json"))
+    # Offline input replaces live home collection, so a report in home is allowed when input is elsewhere.
+    export = outside / "endpoint.json"
+    export.write_text("[]\n")
+    offline = ScanConfig(connectors=[ConnectorSpec("endpoint.inventory", {"input": str(export)})])
+    _validate(offline, destination=str(home / "report.json"))
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"path": "/a", "paths": ["/b"]},
+        {"paths": []},
+        {"paths": [""]},
+        {"paths": [123]},
+        {"path": ""},
+        {"path": "   "},
+        {"path": 123},
+    ],
+)
+def test_endpoint_inventory_rejects_malformed_paths_in_production_preflight(
+    options: dict[str, object],
+) -> None:
+    config = ScanConfig(connectors=[ConnectorSpec("endpoint.inventory", options)])
+    with pytest.raises(ConfigValidationError, match="endpoint.inventory"):
+        _validate(config)

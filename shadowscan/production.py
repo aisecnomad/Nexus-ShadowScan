@@ -34,6 +34,36 @@ def _location(raw: str | Path, *, expand_user: bool = True) -> Path:
         ) from None
 
 
+def _endpoint_inventory_inputs(config: dict[str, object]) -> Iterator[Path]:
+    """Match ``EndpointInventoryConnector`` root resolution, including its default ``Path.home()``."""
+    paths = config.get("paths")
+    path = config.get("path")
+    if paths is not None and path is not None:
+        raise ConfigValidationError("production requires endpoint.inventory to set either path or paths")
+    if paths is not None:
+        if (
+            not isinstance(paths, list)
+            or not paths
+            or not all(isinstance(entry, str) and entry.strip() for entry in paths)
+        ):
+            raise ConfigValidationError("production requires endpoint.inventory paths to be a non-empty list")
+        for entry in paths:
+            yield _location(entry)
+        return
+    if path is not None:
+        if not isinstance(path, str) or not path.strip():
+            raise ConfigValidationError("production requires endpoint.inventory path to be a directory")
+        yield _location(path)
+        return
+    try:
+        home = Path.home()
+    except RuntimeError:
+        raise ConfigValidationError(
+            "production requires verifiable scan and policy paths without symbolic links"
+        ) from None
+    yield _location(home)
+
+
 def _local_inputs(spec: ConnectorSpec) -> Iterator[Path]:
     """Use only built-in path declarations, without looking up any plugin."""
     source = spec.config.get("input")
@@ -51,6 +81,9 @@ def _local_inputs(spec: ConnectorSpec) -> Iterator[Path]:
                 yield _location(path)
         elif path := spec.config.get("path"):
             yield _location(path)
+        return
+    if spec.name == "endpoint.inventory":
+        yield from _endpoint_inventory_inputs(spec.config)
         return
     for root in get_connector_class(spec.name).scanned_local_paths(spec.config):
         yield _location(root)
