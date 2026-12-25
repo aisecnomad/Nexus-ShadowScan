@@ -271,10 +271,16 @@ def test_slow_drip_status_and_headers_are_interrupted_before_the_body_reader(tmp
         # request timeout (2 s) or no budget at all (about 4 s) still fails.
         assert elapsed < 1.5
         assert not any(t.name == "shadowscan-http-acquisition" for t in threading.enumerate())
+        assert len(clients) == 1
+        stop.set()
         # An expired checkout is discarded. Subsequent successful requests can
         # reuse their fresh TLS connection without a stale watchdog shutting it.
+        # Keep the same pool, but give the fresh handshake a normal budget.
+        # Only the slow response above needs the 0.3 s acquisition deadline.
+        http.read_deadline = 2 * request_timeout
         for _ in range(2):
             assert http.get_json(url, verify=str(cert_path), timeout=request_timeout) == {"items": []}
+        assert len(clients) == 3
         assert clients[0] != clients[1] and clients[1] == clients[2]
     finally:
         stop.set()
