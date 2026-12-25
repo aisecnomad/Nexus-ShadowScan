@@ -40,7 +40,7 @@ repos:
         args: [--branch=main]
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: 9026c9127e153371d7a78dfcb0c45ae2046a3d10 # v0.17.6
+    rev: 580f4ecf88124e8226fb96231fe92f115d14b339 # v0.17.8
     hooks:
       # CI lints and formats Python only; the format hook would also rewrite
       # Python blocks in Markdown.
@@ -53,7 +53,7 @@ repos:
   # requirements-ci-constraints.txt so the hooks run the same versions as CI.
   # The immutable revs are the commits to which those reviewed tags resolve.
   - repo: https://github.com/pre-commit/mirrors-mypy
-    rev: ad26ebfa797fcb9b8f83275937c1c1d6e126719c # v2.4.1
+    rev: 43728187883193f21b390f1d150b9e4c032f167a # v2.5.0
     hooks:
       - id: mypy
         files: ^(shadowscan|tools)/
