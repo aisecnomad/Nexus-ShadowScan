@@ -100,6 +100,26 @@ def _walk(node: ast.AST, budget: _Budget) -> Iterator[ast.AST]:
         yield child
 
 
+def _statement_nodes(tree: ast.AST, budget: _Budget) -> list[ast.AST]:
+    """Return module and statement nodes in pre-order without descending into expressions."""
+    nodes: list[ast.AST] = []
+    stack: list[ast.AST] = [tree]
+    while stack:
+        node = stack.pop()
+        budget.tick()
+        nodes.append(node)
+        for container_attr in ("cases", "handlers"):
+            items = getattr(node, container_attr, None)
+            if isinstance(items, list):
+                for item in reversed(items):
+                    stack.extend(reversed(item.body))
+        for attr in ("finalbody", "orelse", "body"):
+            block = getattr(node, attr, None)
+            if isinstance(block, list):
+                stack.extend(reversed(block))
+    return nodes
+
+
 def _type_guard(test: ast.AST, item: str) -> bool | None:
     """Evaluate a simple type guard for an item known to be a function call."""
     if not isinstance(test, ast.Compare) or len(test.ops) != 1 or len(test.comparators) != 1:
@@ -454,7 +474,7 @@ def responses_tool_loop_lines(
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
     }
     found: set[int] = set()
-    for loop in _walk(tree, budget):
+    for loop in _statement_nodes(tree, budget):
         if not isinstance(loop, (ast.For, ast.AsyncFor, ast.While)) or not _can_repeat(loop):
             continue
         body = loop.body
@@ -633,7 +653,7 @@ def responses_dispatch_lines(
         return []
     budget = _Budget()
     found: set[int] = set()
-    for scope in _walk(tree, budget):
+    for scope in _statement_nodes(tree, budget):
         if not isinstance(scope, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         body = scope.body
