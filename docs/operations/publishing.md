@@ -24,6 +24,15 @@ attestations and the PyPI publish attestations. These identify the build and
 publishing workflow; they do not establish a personal signature on the Git tag
 or replace independent human review.
 
+For `publish: pypi`, the first step in **every job** checks the original
+dispatcher's GitHub account ID against `RELEASE_MAINTAINER_ID`. The account
+must differ from `RELEASE_REVIEWER_ID`. GitHub preserves the original actor ID
+on reruns, so each job also compares the triggering login with the dispatcher's
+login, ignoring case. This also covers retries of individual jobs that reuse
+earlier results. The comparison relies on GitHub's login attribution for
+reruns. Cancel pending runs if the maintainer account or login changes and
+start a fresh dispatch after confirming both IDs.
+
 | Job | What it enforces | Permissions |
 |---|---|---|
 | `build` | Runs on `main` only. The commit must equal `expected_commit` and have successful push CI and CodeQL runs. Checks the live merge ruleset against the administrator readback passed at dispatch (see below). From a clean `git archive`, `python -m build --no-isolation` writes the sdist and then builds the wheel from that sdist with the hash-locked backend. `tools/release/distributions.py` requires one universal `py3-none-any` wheel and one sdist of the same version, with identical core metadata and package files, and an sdist of plain files under one root without the test suite. The job then installs the wheel outside the checkout, smoke-scans, and records the SBOM and `SHA256SUMS`. | read |
@@ -76,12 +85,15 @@ with `publish: pypi`; evidence-only and TestPyPI runs cannot attach assets.
    blocks updates and deletion, with no bypass actors. The maintainer creates
    the initial tag after review. The publication gate reads the tag before the
    approval wait, and the ruleset keeps that answer true until the upload.
-5. **Designate an independent reviewer.** An administrator sets the repository
-   Actions variable `RELEASE_REVIEWER_ID` to the decimal GitHub account ID of
-   the approved reviewer. Confirm the account with the reviewer and look up
-   its ID with `gh api users/LOGIN --jq .id`. Review changes to this variable
-   as changes to the release authority. Production uploads are blocked until
-   it is set. Evidence-only runs and TestPyPI rehearsals do not use it.
+5. **Designate the maintainer and independent reviewer.** An administrator
+   sets two repository Actions variables under **Settings → Secrets and
+   variables → Actions → Variables**. Set `RELEASE_MAINTAINER_ID` to the
+   production dispatcher's decimal GitHub account ID and `RELEASE_REVIEWER_ID`
+   to the independent reviewer's ID. Confirm each login with its owner and
+   look up the ID with `gh api users/LOGIN --jq .id`. Use different accounts.
+   Review changes to either variable as changes to release authority.
+   Missing, malformed or identical IDs block production. Evidence-only runs
+   and TestPyPI rehearsals do not require these settings.
 
 ## Production review declaration
 

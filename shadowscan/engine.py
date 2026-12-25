@@ -49,6 +49,7 @@ from shadowscan.models import (
     merged_incomplete_reasons,
     now_iso,
 )
+from shadowscan.production import enforce_production_result, validate_production_jobs
 from shadowscan.registries import (
     RECORD_KEY,
     REGISTRY_TYPES,
@@ -1649,6 +1650,7 @@ class Engine:
         specs = [spec for _, spec in jobs]
         self.config.validate_connector_isolation(specs)
         self.config.validate_distinct_scan_labels(specs)
+        validate_production_jobs(self.config, specs, self.inventory)
         stats = self._selection_stats(specs) + self._inventory_stats(specs, result.started_at)
         stats += extra_stats
         cache = IncrementalCache(self.config, self.index, identity_key=self._identity_key)
@@ -1735,6 +1737,7 @@ class Engine:
         findings.sort(key=lambda f: (-f.risk.score, -f.confidence, f.surface.value, f.title))
         if self.config.llm_triage.enabled:
             stats.append(self._triage(findings, result.started_at, job_deadline))
+        enforce_production_result(self.config, specs, stats, result.collection_scope, result.started_at)
         if dump_directory:
             self._write_manifest(dump_directory, export_entries, result.started_at, stats)
         result.findings = findings

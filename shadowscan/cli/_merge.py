@@ -24,7 +24,11 @@ from shadowscan.utils.redaction import sanitize_text
     help="output format",
 )
 @click.option(
-    "-o", "--output", type=click.Path(dir_okay=False), default=None, help="write the merged report to a file"
+    "-o",
+    "--output",
+    type=_cli._ReportOutputPath(dir_okay=False),
+    default=None,
+    help="write the merged report to a file",
 )
 @click.option("--max-rows", type=int, default=None, help="limit rows printed in table mode")
 def merge_command(reports: tuple[str, ...], fmt: str, output: str | None, max_rows: int | None) -> None:

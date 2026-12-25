@@ -662,6 +662,7 @@ def _run_plugin_process(
         runner._config,
         connectors=[spec],
         inventory=[],
+        production=None,  # The supervisor owns scope verification and report publication.
         plugin_execution="thread",
         dump_records=str(dump_directory) if dump_directory else None,
         # The supervisor enforces the deadline it set here. A worker that raised its own
