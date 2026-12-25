@@ -113,12 +113,35 @@ def prepare_private_directory(path: str | Path) -> Path:
     target.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd = os.open(target, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
     try:
-        info = os.fstat(fd)
-        if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
-            raise ValueError("output directory must be owned by the current user with private mode 0700")
+        _require_private_directory(fd)
     finally:
         os.close(fd)
     return target
+
+
+def _require_private_directory(fd: int) -> None:
+    info = os.fstat(fd)
+    if stat.S_IMODE(info.st_mode) != 0o700 or info.st_uid != os.getuid():
+        raise ValueError("output directory must be owned by the current user with private mode 0700")
+
+
+def check_new_private_output(path: str | Path) -> None:
+    """Reject an unusable production destination before starting collection.
+
+    The writer independently enforces both conditions on the publication
+    descriptor. This check does not reserve the filename or open a device.
+    """
+    target = require_no_symlinks(Path(path))
+    directory = open_confined_directory(target.parent)
+    try:
+        _require_private_directory(directory)
+        try:
+            os.stat(target.name, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        raise ValueError("production output must be new")
+    finally:
+        os.close(directory)
 
 
 def _existing_stat(target: Path) -> os.stat_result | None:
@@ -222,7 +245,7 @@ def _temporary_name(name: str) -> str:
     return f".{kept}.{secrets.token_hex(4)}"
 
 
-def write_private_text(path: str | Path, text: str) -> None:
+def write_private_text(path: str | Path, text: str, *, exclusive: bool = False) -> None:
     """Replace an output atomically without following an existing file symlink.
 
     The output's directory is opened without following a link in any component of
@@ -233,7 +256,10 @@ def write_private_text(path: str | Path, text: str) -> None:
     0600, including when replacing a more permissive report. Failed writes leave
     the previous report intact.
 
-    An existing character device (``-o /dev/null``) is written in place:
+    In exclusive mode, publish only a new file in an owned 0700 directory.
+    No device, pipe, symlink or existing file is permitted in that mode.
+
+    Otherwise an existing character device (``-o /dev/null``) is written in place:
     renaming a temporary file over it would replace the device node itself,
     which succeeds when running as root. An existing named pipe is written in
     place only when the current user owns it with private mode 0600 and a
@@ -243,10 +269,12 @@ def write_private_text(path: str | Path, text: str) -> None:
     name = Path(path).name
     if name in ("", ".", ".."):
         raise ValueError("refusing a non-regular output file")
-    parent = _private_output_parent(Path(path))
+    parent = require_no_symlinks(Path(path)).parent if exclusive else _private_output_parent(Path(path))
     target = parent / name
     info = _existing_stat(target)
     if info is not None:
+        if exclusive:
+            raise ValueError("production output must be new")
         mode = info.st_mode
         if stat.S_ISLNK(mode):
             raise ValueError("refusing a symlink output file")
@@ -259,6 +287,8 @@ def write_private_text(path: str | Path, text: str) -> None:
             raise ValueError("refusing a non-regular output file")
     directory = open_confined_directory(parent)
     try:
+        if exclusive:
+            _require_private_directory(directory)
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
         while True:
             temporary = _temporary_name(name)
@@ -273,7 +303,12 @@ def write_private_text(path: str | Path, text: str) -> None:
                 stream.write(text)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
+            if exclusive:
+                # Atomically fail if another writer claimed this path during
+                # collection. Never fall back to an overwrite or a partial file.
+                os.link(temporary, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+            else:
+                os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)
         finally:
             try:
                 os.unlink(temporary, dir_fd=directory)

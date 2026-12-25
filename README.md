@@ -188,6 +188,12 @@ See [SECURITY.md](https://github.com/aisecnomad/Nexus-ShadowScan/blob/main/SECUR
 
 Run `shadowscan --help` or `shadowscan <command> --help` for the installed version.
 
+For deployment gates, [`scan --production`](https://github.com/aisecnomad/Nexus-ShadowScan/blob/main/docs/production.md#production-scan-policy)
+checks the expected connector instances, requires an explicit risk threshold
+and blocks acceptance on recorded omissions or coverage gaps. Scans and
+`merge` with `-o` save the report without printing findings or the destination
+path. The default table format saves full JSON when used with `-o`.
+
 | Task | Command |
 |---|---|
 | Local repository | `shadowscan code .` |

@@ -13,7 +13,7 @@ in the BOM, and raises `ValueError` for an unknown format. The `table` format is
 
 | `--format` value | Output |
 |------------------|--------|
-| `table` (default) | Rich terminal table, one row per finding, under a header with totals by risk level and surface; with `--output` the file is written as JSON |
+| `table` (default) | Rich terminal table with totals by risk level and surface. With `--output`, the CLI saves full JSON and skips the terminal table. |
 | `json` | Full-fidelity JSON report: findings, evidence, risk factors and connector statistics |
 | `sarif` | SARIF 2.1.0 for code scanning (GitHub code scanning, Azure DevOps, IDEs); heuristic risk levels go under `shadowscan/heuristic-risk`, never `security-severity` |
 | `csv` | One row per finding, with evidence summarised; an incomplete scan adds a first `SCAN-INCOMPLETE` status row |

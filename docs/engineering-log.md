@@ -13,6 +13,40 @@ Counts and figures quoted in an entry are those of its date.
 
 ## Unreleased
 
+### Production scan decisions, private reports and release authority (December 25)
+
+- **Scan acceptance.** The opt-in [production scan policy](production.md#production-scan-policy)
+  compares ordered names and labels with an independent job definition. It
+  requires an explicit risk threshold and rejects partial selection, cache
+  reuse, record exports and confidence filtering. It forces a zero coverage
+  budget. The engine records the applied policy in the collection scope and
+  marks missing results, recorded omissions, tolerated losses and inventory
+  warnings incomplete. Incomplete scans retain their findings and take
+  precedence over risk matches. Other scans retain their existing budgets.
+- **Authority.** Production checks policy and output placement against built-in
+  local inputs and separates plugins from built-ins. It requires a full plugin
+  target and distribution pin and process execution. The CLI denies private
+  origins and instance credentials unless separately approved on the command
+  line. Credential mixing, signature replacement and model triage are disabled.
+  The worker owner must still enforce isolation and verify the input manifest.
+- **Publication.** File output on scans and `merge` omits the table and destination
+  from terminal messages. The table default still saves JSON. Production
+  rechecks the parent directory owner and mode at publication and links the
+  completed private file into place without replacing a competing writer.
+  Tests include permission changes, destination collisions and a comparison
+  of ordinary and strict decisions for the same unread entry.
+- **Distribution.** The [artifact verifier](getting-started/install.md) checks an
+  independently approved digest and uses the release workflow's attestation
+  identity. Every production publishing job checks the designated maintainer
+  and rerun login. Set `RELEASE_MAINTAINER_ID` and a distinct
+  `RELEASE_REVIEWER_ID` as described in the [runbook](operations/publishing.md).
+  Retain independent approval records and protect the environments separately.
+- **Optional vendors.** Configure protected environments and the
+  `CX_APPROVAL_COMMIT` or `BLACKDUCK_APPROVAL_COMMIT` reference before using
+  the corresponding service. The pre-checkout steps validate the reference
+  format. Reviewers verify the record, destination, retention and tool source.
+  The downloaded Bridge CLI still depends on the vendor's delivery controls.
+
 ### Sub-2,000-line module splits, `C901 <= 25` hotspot decompositions and C-level hot-path fast paths (December 13)
 
 - **Zero modules over 2,000 lines (`"modules": {}`).** The six remaining

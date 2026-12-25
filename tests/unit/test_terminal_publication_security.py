@@ -198,11 +198,13 @@ def test_diff_terminal_output_neutralizes_imported_title_and_resource(tmp_path):
     _assert_no_payload_controls(result.output)
 
 
-def test_output_notice_treats_path_as_literal_text(tmp_path, monkeypatch):
+def test_output_notice_omits_the_destination(tmp_path, monkeypatch):
     output = io.StringIO()
     monkeypatch.setattr("shadowscan.cli.err_console", Console(file=output, force_terminal=True, width=600))
     destination = tmp_path / ("[red]" + PAYLOAD + ".json")
-    _emit(ScanResult(), "json", str(destination), verbose=False, max_rows=None)
+    report = ScanResult(stats=[ScanStats(connector="code.filesystem", started_at="now")])
+    _emit(report, "json", str(destination), verbose=False, max_rows=None)
     assert destination.exists()
-    _assert_no_payload_controls(output.getvalue())
-    assert "[red]" in output.getvalue()
+    assert "wrote json report" in output.getvalue()
+    assert "[red]" not in output.getvalue() and "hostile" not in output.getvalue()
+    assert "\x1b]52" not in output.getvalue() and "\\u001b" not in output.getvalue()

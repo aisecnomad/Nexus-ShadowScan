@@ -59,6 +59,26 @@ shadowscan scan -c shadowscan.yaml --format sarif -o out.sarif
 |---|---|
 | `-c, --config FILE` | **(required)** Path to `shadowscan.yaml` configuration file |
 | `--only NAME` | Run only these connector names or labels (repeatable) |
+| `--production` | Require an exact connector list, a zero coverage gap budget, an explicit `--fail-on` threshold and a new private JSON file via `--output`. |
+| `--expect-connector NAME[=LABEL]` | Required with `--production` and valid only there. Repeat once per configured instance in configuration order, including each assigned label. |
+
+For a production scan, supply the expected list from your approved deployment
+plan. The example assumes one `code.filesystem` instance labelled `service`.
+Choose a new filename for each run in an existing directory you own with mode
+`0700`, outside the scanned paths. Both `--format json` and the default table
+format save JSON without printing the findings.
+
+```bash
+shadowscan scan -c shadowscan.yaml --production \
+  --expect-connector code.filesystem=service --fail-on high \
+  --output "$HOME/private-reports/run-001.json"
+```
+
+The production policy applies to `scan` only. It rejects `--only`, disabled
+connectors, incremental reuse, record exports, a positive minimum confidence,
+subset scans, the CI profile, credential mixing, signature overrides and
+enabled LLM triage. See the [production scan policy](../production.md#production-scan-policy)
+for the complete requirements and rollout checks.
 
 ### `shadowscan run CONNECTOR`
 
@@ -145,6 +165,8 @@ shadowscan jwt --file t.txt --jwks-url https://.../.well-known/jwks.json  # veri
 Combine multiple reports.
 
 Merges JSON reports from several machines or scans into one fleet report.
+With `-o`, the default format saves the full merged JSON without printing a
+table. Omit `-o` to view the table on a trusted terminal.
 
 ```bash
 shadowscan merge team-a.json team-b.json -o fleet.json
@@ -320,12 +342,12 @@ The global `-v`/`-vv` (info/debug) and `-q` (errors only) flags go before the co
 | Option | Description |
 |---|---|
 | `-f, --format FORMAT` | Output format (see [Output formats](#output-formats)) |
-| `-o, --output FILE` | Write report to file |
+| `-o, --output FILE` | Write the report only to the file. The default table format saves full JSON. |
 | `-i, --inventory PATH` | Agent Capability Cards directory/file, `agents.yaml`, CSV, or SymBiote AgentBOM documents (repeatable) |
 | `-s, --signatures DIR` | Extra signature pack directory (repeatable) |
 | `--fail-on LEVEL` | Exit 2 if any finding reaches `critical`\|`high`\|`medium`\|`low`\|`info` |
 | `--min-confidence FLOAT` | Drop findings below this confidence (0.0-1.0, default: 0.0) |
-| `--max-rows N` | Limit table rows displayed |
+| `--max-rows N` | Limit rows shown in the terminal table. Saved reports keep all rows. |
 | `--dump-records DIR` | Write sanitized connector records for offline re-analysis |
 | `--incremental` / `--no-incremental` | Enable/disable content-addressed result caching |
 | `--state-dir DIR` | Private incremental state directory |
@@ -341,9 +363,15 @@ The global `-v`/`-vv` (info/debug) and `-q` (errors only) flags go before the co
 
 ## Output formats
 
+For scans and `merge`, use `--output` to keep report contents out of terminal
+logs. The write confirmation names the format, flags incomplete reports and
+omits the destination path.
+Operational messages can still appear on stderr, including the reason for an
+incomplete scan. Protect the report and job logs as sensitive data.
+
 | Format | Flag | Description |
 |---|---|---|
-| **Table** | `--format table` | Rich terminal table (default); writes JSON when `-o` is used |
+| **Table** | `--format table` | Rich terminal table by default. With `-o`, saves JSON and skips the terminal table. |
 | **JSON** | `--format json` | Full ShadowScan finding schema with evidence and metadata |
 | **SARIF** | `--format sarif` | Static Analysis Results Interchange Format for GitHub Code Scanning |
 | **CSV** | `--format csv` | Spreadsheet-compatible with formula injection protection |

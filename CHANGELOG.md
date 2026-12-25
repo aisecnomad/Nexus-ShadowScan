@@ -8,6 +8,12 @@ explain operator migrations. Earlier per-change entries are preserved in the
 
 ## Unreleased
 
+- Add `scan --production` for explicit job and risk checks, strict coverage
+  and a new private report. Scans and `merge` with `-o` stop echoing findings
+  and destination paths. Add release artifact verification, require distinct
+  production maintainer and reviewer IDs and gate optional vendor scans on
+  approval references.
+
 - Every remaining oversized module across the repository (`connectors/code/walk.py`,
   `connectors/code/file_scan.py`, `connectors/code/source_semantics.py`,
   `connectors/gateway/logs.py`, `connectors/identity/entra.py` and
