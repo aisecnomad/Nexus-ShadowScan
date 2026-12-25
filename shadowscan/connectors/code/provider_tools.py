@@ -39,24 +39,91 @@ class ProviderLiteralCache:
     tools: dict[int, bool] = field(default_factory=dict)
 
 
+def _record_ast_tool_binding_node(
+    node: ast.AST,
+    parent: ast.AST | None,
+    grandparent: ast.AST | None,
+    scope: int,
+    stores: Counter[str],
+    loads: dict[str, list[tuple[int, ast.Name, ast.AST | None, ast.AST | None]]],
+    literals: dict[str, tuple[int, ast.AST, tuple[int, int]]],
+) -> bool:
+    """Record store/load/literal declarations for one AST node; False on wildcard import bailout."""
+    if isinstance(node, ast.Name):
+        if isinstance(node.ctx, (ast.Store, ast.Del)):
+            stores[node.id] += 1
+        elif isinstance(node.ctx, ast.Load):
+            loads.setdefault(node.id, []).append((scope, node, parent, grandparent))
+    elif isinstance(node, ast.arg):
+        stores[node.arg] += 1
+    elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        stores[node.name] += 1
+    elif isinstance(node, (ast.Import, ast.ImportFrom)):
+        for alias in node.names:
+            if alias.name == "*":
+                return False
+            stores[alias.asname or alias.name.split(".", 1)[0]] += 1
+    elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name is not None:
+        stores[node.name] += 1
+    elif isinstance(node, ast.MatchMapping) and node.rest is not None:
+        stores[node.rest] += 1
+    if isinstance(parent, _SCOPES):
+        _record_scope_literal_declaration(node, scope, literals)
+    return True
+
+
+def _record_scope_literal_declaration(
+    node: ast.AST,
+    scope: int,
+    literals: dict[str, tuple[int, ast.AST, tuple[int, int]]],
+) -> None:
+    target: ast.AST | None = None
+    value: ast.AST | None = None
+    if isinstance(node, ast.Assign) and len(node.targets) == 1:
+        target, value = node.targets[0], node.value
+    elif isinstance(node, ast.AnnAssign):
+        target, value = node.target, node.value
+    if isinstance(target, ast.Name) and isinstance(value, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
+        literals[target.id] = (
+            scope,
+            value,
+            (
+                value.end_lineno or value.lineno,
+                value.end_col_offset or 0,
+            ),
+        )
+
+
+def _tool_request_call(
+    used: ast.Name,
+    parent: ast.AST | None,
+    grandparent: ast.AST | None,
+    requests: set[int],
+    positional_tools: Mapping[int, int] | None,
+) -> ast.Call | None:
+    if (
+        isinstance(parent, ast.keyword)
+        and parent.arg in (*_TOOL_OPTIONS, "toolConfig")
+        and isinstance(grandparent, ast.Call)
+        and id(grandparent) in requests
+    ):
+        return grandparent
+    if isinstance(parent, ast.Call) and id(parent) in requests and positional_tools:
+        position = positional_tools.get(id(parent))
+        if position is not None and len(parent.args) > position and parent.args[position] is used:
+            return parent
+    return None
+
+
 def python_provider_tool_literals(
     tree: ast.AST, requests: set[int], positional_tools: Mapping[int, int] | None = None
 ) -> dict[int, dict[str, ast.AST]]:
-    """Index safe literal declarations once, without general variable data flow.
-
-    Only direct declarations in a lexical scope qualify. A name must be bound
-    once across the file, and every use must be a same-scope tool option on a
-    known provider request after that declaration. Rejecting other uses also
-    rejects mutable aliases, captured references, method calls and indexed
-    writes. Same-name declarations in separate scopes are conservatively
-    ambiguous rather than inferred to identify different runtime objects.
-    """
+    """Index safe literal declarations once, without general variable data flow."""
     if not requests:
         return {}
     stores: Counter[str] = Counter()
     literals: dict[str, tuple[int, ast.AST, tuple[int, int]]] = {}
     loads: dict[str, list[tuple[int, ast.Name, ast.AST | None, ast.AST | None]]] = {}
-    requested: dict[int, tuple[int, ast.Call]] = {}
     stack: list[tuple[ast.AST, ast.AST | None, ast.AST | None, int]] = [(tree, None, None, id(tree))]
     visited = 0
     while stack:
@@ -66,57 +133,9 @@ def python_provider_tool_literals(
             pattern_timeout()
         if isinstance(node, _SCOPES):
             scope = id(node)
-        if isinstance(node, ast.Name):
-            if isinstance(node.ctx, (ast.Store, ast.Del)):
-                stores[node.id] += 1
-            elif isinstance(node.ctx, ast.Load):
-                loads.setdefault(node.id, []).append((scope, node, parent, grandparent))
-        elif isinstance(node, ast.arg):
-            stores[node.arg] += 1
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            stores[node.name] += 1
-        elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            for alias in node.names:
-                if alias.name == "*":
-                    return {}  # an unresolved import may overwrite any declaration
-                stores[alias.asname or alias.name.split(".", 1)[0]] += 1
-        elif isinstance(node, (ast.ExceptHandler, ast.MatchAs, ast.MatchStar)) and node.name is not None:
-            stores[node.name] += 1
-        elif isinstance(node, ast.MatchMapping) and node.rest is not None:
-            stores[node.rest] += 1
-        if isinstance(node, ast.Call) and id(node) in requests:
-            requested[id(node)] = scope, node
-        target: ast.AST | None = None
-        value: ast.AST | None = None
-        if isinstance(parent, _SCOPES):
-            if isinstance(node, ast.Assign) and len(node.targets) == 1:
-                target, value = node.targets[0], node.value
-            elif isinstance(node, ast.AnnAssign):
-                target, value = node.target, node.value
-        if isinstance(target, ast.Name) and isinstance(value, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
-            literals[target.id] = (
-                scope,
-                value,
-                (
-                    value.end_lineno or value.lineno,
-                    value.end_col_offset or 0,
-                ),
-            )
+        if not _record_ast_tool_binding_node(node, parent, grandparent, scope, stores, loads, literals):
+            return {}
         stack.extend((child, node, parent, scope) for child in ast.iter_child_nodes(node))
-
-    def tool_request(used: ast.Name, parent: ast.AST | None, grandparent: ast.AST | None) -> ast.Call | None:
-        if (
-            isinstance(parent, ast.keyword)
-            and parent.arg in (*_TOOL_OPTIONS, "toolConfig")
-            and isinstance(grandparent, ast.Call)
-            and id(grandparent) in requests
-        ):
-            return grandparent
-        if isinstance(parent, ast.Call) and id(parent) in requests and positional_tools:
-            position = positional_tools.get(id(parent))
-            if position is not None and len(parent.args) > position and parent.args[position] is used:
-                return parent
-        return None
 
     result: dict[int, dict[str, ast.AST]] = {}
     for name, (scope, value, declared) in literals.items():
@@ -124,12 +143,12 @@ def python_provider_tool_literals(
         if stores[name] != 1 or any(
             used_scope != scope
             or (used.lineno, used.col_offset) <= declared
-            or tool_request(used, parent, call) is None
+            or _tool_request_call(used, parent, call, requests, positional_tools) is None
             for used_scope, used, parent, call in uses
         ):
             continue
         for _, used, parent, outer in uses:
-            call = tool_request(used, parent, outer)
+            call = _tool_request_call(used, parent, outer, requests, positional_tools)
             if call is not None:
                 result.setdefault(id(call), {})[name] = value
     return result

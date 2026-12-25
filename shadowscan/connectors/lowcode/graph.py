@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeGuard
 from urllib.parse import urlsplit
 
 MAX_GRAPH_DOCUMENTS = 16
@@ -176,7 +176,7 @@ class GraphAnalysis:
     issues: list[str] = field(default_factory=list)
 
 
-def _identifier(value: Any) -> bool:
+def _identifier(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and bool(value) and len(value) <= MAX_GRAPH_ID_CHARS
 
 
@@ -262,12 +262,158 @@ def _roles(provider: str, node: dict[str, Any]) -> set[str]:
     return roles
 
 
-def analyze_workflow_graph(data: dict[str, Any], *, provider: str | None = None) -> GraphAnalysis | None:
-    """Project one recognized graph with O(nodes + edges) work and bounded output.
+def _index_graph_nodes(
+    platform: str, nodes: list[dict[str, Any]]
+) -> tuple[dict[str, int], list[set[str]], set[int]] | str:
+    ids: dict[str, int] = {}
+    roles: list[set[str]] = []
+    disabled: set[int] = set()
+    id_field = "name" if platform == "n8n" else "id"
+    for number, node in enumerate(nodes):
+        key = node.get(id_field)
+        if not _identifier(key) or key in ids:
+            return "workflow graph has missing, duplicate or oversized node identifiers"
+        ids[key] = number
+        roles.append(_roles(platform, node))
+        node_data = node.get("data")
+        if ("disabled" in node and node["disabled"] is not False) or (
+            isinstance(node_data, dict) and node_data.get("disabled")
+        ):
+            disabled.add(number)
+    return ids, roles, disabled
 
-    Omitted adjacency is explicitly unavailable; a supplied malformed graph or
-    exhausted budget reports an issue for the caller's incomplete mechanism.
-    """
+
+def _append_graph_edge(
+    source: Any,
+    target: Any,
+    *,
+    active: bool,
+    edge_count: int,
+    ids: dict[str, int],
+    disabled: set[int],
+    adjacency: list[list[int]],
+) -> tuple[int, bool]:
+    next_count = edge_count + 1
+    if next_count > MAX_GRAPH_EDGES or not _identifier(source) or not _identifier(target):
+        return next_count, False
+    if source not in ids or target not in ids:
+        return next_count, False
+    if active and ids[source] not in disabled and ids[target] not in disabled:
+        adjacency[ids[source]].append(ids[target])
+    return next_count, True
+
+
+def _valid_n8n_edge_item(item: Any, channel: Any) -> str | None:
+    if not isinstance(item, dict):
+        return "workflow graph has invalid edges or exceeds edge budget"
+    edge_type, input_index = item.get("type", channel), item.get("index", 0)
+    if (
+        not isinstance(edge_type, str)
+        or edge_type != channel
+        or isinstance(input_index, bool)
+        or not isinstance(input_index, int)
+        or input_index < 0
+    ):
+        return "workflow graph has invalid connection type or input index"
+    return None
+
+
+def _build_n8n_branch_edges(
+    source: str,
+    channel: Any,
+    branch: Any,
+    *,
+    edge_count: int,
+    ids: dict[str, int],
+    disabled: set[int],
+    adjacency: list[list[int]],
+) -> tuple[int, str | None]:
+    if branch is None:
+        return edge_count, None
+    if not isinstance(branch, list):
+        return edge_count, "workflow graph has invalid or oversized connection branches"
+    active = channel == "main"
+    for item in branch:
+        item_err = _valid_n8n_edge_item(item, channel)
+        if item_err is not None:
+            return edge_count, item_err
+        edge_count, ok = _append_graph_edge(
+            source,
+            item.get("node"),
+            active=active,
+            edge_count=edge_count,
+            ids=ids,
+            disabled=disabled,
+            adjacency=adjacency,
+        )
+        if not ok:
+            return edge_count, "workflow graph has invalid edges or exceeds edge budget"
+    return edge_count, None
+
+
+def _build_n8n_adjacency(
+    connections: Any,
+    ids: dict[str, int],
+    disabled: set[int],
+    adjacency: list[list[int]],
+) -> tuple[int, str | None]:
+    if not isinstance(connections, dict) or len(connections) > MAX_GRAPH_NODES:
+        return 0, "workflow graph has invalid connections"
+    edge_count = 0
+    inspected = 0
+    for source, outputs in connections.items():
+        if source not in ids or not isinstance(outputs, dict):
+            return edge_count, "workflow graph has invalid connection sources"
+        for channel, branches in outputs.items():
+            inspected += 1
+            if inspected > MAX_GRAPH_EDGES or not isinstance(branches, list):
+                return edge_count, "workflow graph has invalid or oversized connection branches"
+            for branch in branches:
+                inspected += 1
+                if inspected > MAX_GRAPH_EDGES:
+                    return edge_count, "workflow graph has invalid or oversized connection branches"
+                edge_count, branch_err = _build_n8n_branch_edges(
+                    source,
+                    channel,
+                    branch,
+                    edge_count=edge_count,
+                    ids=ids,
+                    disabled=disabled,
+                    adjacency=adjacency,
+                )
+                if branch_err is not None:
+                    return edge_count, branch_err
+    return edge_count, None
+
+
+def _build_edge_list_adjacency(
+    connections: Any,
+    ids: dict[str, int],
+    disabled: set[int],
+    adjacency: list[list[int]],
+) -> tuple[int, str | None]:
+    if not isinstance(connections, list) or len(connections) > MAX_GRAPH_EDGES:
+        return 0, "workflow graph has invalid edges or exceeds edge budget"
+    edge_count = 0
+    for item in connections:
+        if not isinstance(item, dict):
+            return edge_count, "workflow graph has dangling or invalid edges"
+        edge_count, ok = _append_graph_edge(
+            item.get("source"),
+            item.get("target"),
+            active=True,
+            edge_count=edge_count,
+            ids=ids,
+            disabled=disabled,
+            adjacency=adjacency,
+        )
+        if not ok:
+            return edge_count, "workflow graph has dangling or invalid edges"
+    return edge_count, None
+
+
+def analyze_workflow_graph(data: dict[str, Any], *, provider: str | None = None) -> GraphAnalysis | None:
+    """Project one recognized graph with O(nodes + edges) work and bounded output."""
     shape = _shape(data, provider)
     if shape is None:
         return None
@@ -302,78 +448,22 @@ def analyze_workflow_graph(data: dict[str, Any], *, provider: str | None = None)
     if connections is _ADJACENCY_ABSENT:
         metadata["limitations"].append("Adjacency was not supplied; reachability is unknown.")
         return result
-    ids: dict[str, int] = {}
-    roles: list[set[str]] = []
-    disabled: set[int] = set()
-    for number, node in enumerate(nodes):
-        key = node.get("name" if platform == "n8n" else "id")
-        if not _identifier(key) or key in ids:
-            return invalid("workflow graph has missing, duplicate or oversized node identifiers")
-        ids[key] = number
-        roles.append(_roles(platform, node))
-        node_data = node.get("data")
-        if ("disabled" in node and node["disabled"] is not False) or (
-            isinstance(node_data, dict) and node_data.get("disabled")
-        ):
-            disabled.add(number)
+    indexed = _index_graph_nodes(platform, nodes)
+    if isinstance(indexed, str):
+        return invalid(indexed)
+    ids, roles, disabled = indexed
     adjacency: list[list[int]] = [[] for _ in nodes]
-    edge_count = 0
-    inspected = 0
-
-    def edge(source: Any, target: Any, active: bool = True) -> bool:
-        nonlocal edge_count
-        edge_count += 1
-        if edge_count > MAX_GRAPH_EDGES or not _identifier(source) or not _identifier(target):
-            return False
-        if source not in ids or target not in ids:
-            return False
-        if active and ids[source] not in disabled and ids[target] not in disabled:
-            adjacency[ids[source]].append(ids[target])
-        return True
-
     if platform == "n8n":
-        if not isinstance(connections, dict) or len(connections) > MAX_GRAPH_NODES:
-            return invalid("workflow graph has invalid connections")
-        for source, outputs in connections.items():
-            if source not in ids or not isinstance(outputs, dict):
-                return invalid("workflow graph has invalid connection sources")
-            for channel, branches in outputs.items():
-                inspected += 1
-                if inspected > MAX_GRAPH_EDGES or not isinstance(branches, list):
-                    return invalid("workflow graph has invalid or oversized connection branches")
-                for branch in branches:
-                    inspected += 1
-                    if inspected > MAX_GRAPH_EDGES:
-                        return invalid("workflow graph has invalid or oversized connection branches")
-                    if branch is None:
-                        # n8n types each output slot as IConnection[] | null: an
-                        # unconnected If/Switch output is exported as null.
-                        continue
-                    if not isinstance(branch, list):
-                        return invalid("workflow graph has invalid or oversized connection branches")
-                    for item in branch:
-                        if not isinstance(item, dict):
-                            return invalid("workflow graph has invalid edges or exceeds edge budget")
-                        edge_type, input_index = item.get("type", channel), item.get("index", 0)
-                        if (
-                            not isinstance(edge_type, str)
-                            or edge_type != channel
-                            or isinstance(input_index, bool)
-                            or not isinstance(input_index, int)
-                            or input_index < 0
-                        ):
-                            return invalid("workflow graph has invalid connection type or input index")
-                        if not edge(source, item.get("node"), channel == "main"):
-                            return invalid("workflow graph has invalid edges or exceeds edge budget")
+        edge_count, err = _build_n8n_adjacency(connections, ids, disabled, adjacency)
+        if err is not None:
+            return invalid(err)
         metadata["limitations"].append(
             "Only main-channel edges establish order; AI tool/model attachments are excluded."
         )
     else:
-        if not isinstance(connections, list) or len(connections) > MAX_GRAPH_EDGES:
-            return invalid("workflow graph has invalid edges or exceeds edge budget")
-        for item in connections:
-            if not isinstance(item, dict) or not edge(item.get("source"), item.get("target")):
-                return invalid("workflow graph has dangling or invalid edges")
+        edge_count, err = _build_edge_list_adjacency(connections, ids, disabled, adjacency)
+        if err is not None:
+            return invalid(err)
         if platform == "flowise":
             metadata["limitations"].append(
                 "Flowise edges declare dependencies and do not establish runtime execution order."
@@ -386,7 +476,6 @@ def analyze_workflow_graph(data: dict[str, Any], *, provider: str | None = None)
     path = _find_path(adjacency, roles)
     metadata["potential_input_ai_egress_path"] = path is not None
     if path is not None:
-        # Ordinals avoid retaining arbitrary node names, URLs or prompt content.
         metadata["path_node_indices"] = path[:MAX_PATH_NODES]
         metadata["path_length"] = len(path)
         metadata["path_truncated"] = len(path) > MAX_PATH_NODES

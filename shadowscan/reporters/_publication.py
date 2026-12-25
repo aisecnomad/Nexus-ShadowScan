@@ -38,6 +38,8 @@ def visible_controls(value: str, keep: str = "") -> str:
     (tab, newline) is kept by the caller; every other control is shown as
     ``\\uXXXX``, the same rendering the table and Markdown reporters use.
     """
+    if value.isascii() and value.isprintable():
+        return value
     return "".join(
         terminal_text(char) if char not in keep and shown_escaped(char) else char for char in value
     )

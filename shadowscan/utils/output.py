@@ -60,8 +60,11 @@ def terminal_text(value: object) -> str:
     other blank characters in ``_INVISIBLE``, and the lone surrogates that no
     encoder accepts. Call before adding intentional newlines.
     """
+    text = value if isinstance(value, str) else str(value)
+    if text.isascii() and text.isprintable():
+        return text
     out = []
-    for char in str(value):
+    for char in text:
         if not shown_escaped(char):
             out.append(char)
             continue

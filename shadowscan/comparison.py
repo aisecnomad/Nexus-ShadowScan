@@ -93,14 +93,17 @@ def _nests_deeper_than(value: Any, limit: int) -> bool:
     """
     if not isinstance(value, (dict, list)):
         return False
+    if not value:
+        return False
     levels = [iter(value.values() if isinstance(value, dict) else value)]
     while levels:
         for child in levels[-1]:
             if isinstance(child, (dict, list)):
                 if len(levels) >= limit:
                     return True
-                levels.append(iter(child.values() if isinstance(child, dict) else child))
-                break
+                if child:
+                    levels.append(iter(child.values() if isinstance(child, dict) else child))
+                    break
         else:
             levels.pop()
     return False
@@ -682,11 +685,12 @@ def _scope_digest(report: dict[str, Any]) -> str | None:
     return digest if isinstance(digest, str) and _DIGEST.fullmatch(digest) else None
 
 
-def _findings(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
+def _index_findings(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Check identifiers and required fields. Callers must validate each security state."""
     records = report.get("findings")
     if not isinstance(records, list):
         raise ValueError("report findings must be an array")
-    result = {}
+    result: dict[str, dict[str, Any]] = {}
     for record in records:
         if not isinstance(record, dict) or not isinstance(record.get("id"), str) or not record["id"]:
             raise ValueError("each finding must have an id")
@@ -701,13 +705,45 @@ def _findings(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
             or not isinstance(record.get("resource"), str)
         ):
             raise ValueError("each finding must have valid risk, title and resource fields")
-        if record["id"] in result:
+        identifier = record["id"]
+        if identifier in result:
             raise ValueError("report has duplicate finding ids")
-        # Validate new and missing observations as well as shared identities.
-        # Malformed records must never be represented as successfully resolved.
-        _substantive_state(record)
-        result[record["id"]] = record
+        result[identifier] = record
     return result
+
+
+def _findings(report: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Index and validate every record without retaining its derived security state."""
+    records = _index_findings(report)
+    for record in records.values():
+        _substantive_state(record)
+    return records
+
+
+def _comparison_inputs(
+    baseline: dict[str, Any], current: dict[str, Any]
+) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], list[str]]:
+    """Validate every finding, retaining only the identifiers whose security state changed.
+
+    Compare each shared pair as we validate it. Only changes require another pass
+    to classify drift, so unchanged reports never retain a second copy of their state.
+    """
+    b, c = _index_findings(baseline), _index_findings(current)
+    changed = []
+    for identifier, record in b.items():
+        before = _substantive_state(record)
+        if identifier in c and before != _substantive_state(c[identifier]):
+            changed.append(identifier)
+    for identifier, record in c.items():
+        if identifier not in b:
+            _substantive_state(record)
+    return b, c, sorted(changed)
+
+
+_AUTONOMY_STATE_KEYS: tuple[tuple[str, str], ...] = tuple(
+    (field, field.rpartition(".")[2]) for field in _AUTONOMY_FIELDS
+)
+_MISSING = object()
 
 
 def _substantive_state(finding: dict[str, Any]) -> dict[str, Any]:
@@ -718,29 +754,43 @@ def _substantive_state(finding: dict[str, Any]) -> dict[str, Any]:
     None when absent, so findings without them compare as before; a malformed
     value fails the comparison rather than reading as unchanged.
     """
-    state = {key: finding.get(key) for key in ("kind", "resource_type", "owner", "shadow", "registry_match")}
-    for key in ("permissions", "capabilities", "frameworks", "model_providers", "models", "tags"):
-        values = finding.get(key, [])
-        if not isinstance(values, list) or any(not isinstance(value, str) for value in values):
-            raise ValueError("finding security attributes must be arrays of strings")
-        state[key] = sorted(set(values))
     risk = finding["risk"]
-    state["risk.score"] = risk["score"]
-    state["risk.level"] = risk["level"]
-    factors = risk.get("factors", [])
-    if not isinstance(factors, list) or any(not isinstance(factor, dict) for factor in factors):
+    state: dict[str, Any] = {
+        "kind": finding.get("kind"),
+        "resource_type": finding.get("resource_type"),
+        "owner": finding.get("owner"),
+        "shadow": finding.get("shadow"),
+        "registry_match": finding.get("registry_match"),
+        "risk.score": risk["score"],
+        "risk.level": risk["level"],
+    }
+    for key in ("permissions", "capabilities", "frameworks", "model_providers", "models", "tags"):
+        values = finding.get(key, _MISSING)
+        if values is _MISSING:
+            state[key] = []
+        elif isinstance(values, list) and all(isinstance(value, str) for value in values):
+            state[key] = sorted(set(values)) if values else []
+        else:
+            raise ValueError("finding security attributes must be arrays of strings")
+    factors = risk.get("factors", _MISSING)
+    if factors is _MISSING:
+        state["risk.factors"] = []
+    elif isinstance(factors, list) and all(isinstance(factor, dict) for factor in factors):
+        state["risk.factors"] = (
+            sorted({_canonical([factor.get("id"), factor.get("weight")]) for factor in factors})
+            if factors
+            else []
+        )
+    else:
         raise ValueError("finding risk factors must be an array of objects")
-    state["risk.factors"] = sorted(
-        {_canonical([factor.get("id"), factor.get("weight")]) for factor in factors}
-    )
     metadata = finding.get("metadata", {})
     if not isinstance(metadata, dict):
         raise ValueError("finding metadata must be an object")
     autonomy = metadata.get("autonomy")
     if "autonomy" in metadata and not valid_autonomy(autonomy):
         raise ValueError("finding autonomy metadata is malformed")
-    for field in _AUTONOMY_FIELDS:
-        state[field] = autonomy[field.rpartition(".")[2]] if autonomy is not None else None
+    for field, subkey in _AUTONOMY_STATE_KEYS:
+        state[field] = autonomy[subkey] if autonomy is not None else None
     tool_hash = metadata.get("tool_definition_sha256")
     if tool_hash is not None and not isinstance(tool_hash, str):
         raise ValueError("finding tool definition digest must be a string")
@@ -1069,7 +1119,7 @@ def compare_reports(
     """
     if not isinstance(baseline, dict) or not isinstance(current, dict):
         raise ValueError("reports must be JSON objects")
-    b, c = _findings(baseline), _findings(current)
+    b, c, changed = _comparison_inputs(baseline, current)
     # Validate and sanitize every imported record before publishing anything,
     # including shared records with no substantive change. Schema keys and
     # verified generated identities stay under the model's protection.
@@ -1079,19 +1129,18 @@ def compare_reports(
     reasons, local_b, local_c = _comparison_reasons(baseline, current, b, c, max_baseline_age_days, moment)
     missing = [public_b[i] for i in sorted(b.keys() - c.keys() - set(local_b))]
     changes = []
-    for identifier in sorted(b.keys() & c.keys()):
+    for identifier in changed:
         before, after = _substantive_state(b[identifier]), _substantive_state(c[identifier])
         fields = sorted(key for key in before if before[key] != after[key])
-        if fields:
-            shown = _substantive_state(public_b[identifier]), _substantive_state(public_c[identifier])
-            changes.append(
-                {
-                    "before": public_b[identifier],
-                    "after": public_c[identifier],
-                    "changed_fields": fields,
-                    "drift": _drift(before, after, *shown),
-                }
-            )
+        shown = _substantive_state(public_b[identifier]), _substantive_state(public_c[identifier])
+        changes.append(
+            {
+                "before": public_b[identifier],
+                "after": public_c[identifier],
+                "changed_fields": fields,
+                "drift": _drift(before, after, *shown),
+            }
+        )
     new = [public_c[i] for i in sorted(c.keys() - b.keys() - set(local_c))]
     resolved = [] if reasons else missing
     drift_summary, adverse = _drift_totals(new, resolved, changes, reasons)
@@ -1131,18 +1180,17 @@ def drift_counts(
     """
     if not isinstance(baseline, dict) or not isinstance(current, dict):
         raise ValueError("reports must be JSON objects")
-    b, c = _findings(baseline), _findings(current)
+    b, c, changed = _comparison_inputs(baseline, current)
     reasons, local_b, local_c = _comparison_reasons(
         baseline, current, b, c, max_baseline_age_days, now or _utcnow()
     )
     missing = sorted(b.keys() - c.keys() - set(local_b))
     new = sorted(c.keys() - b.keys() - set(local_c))
     changes = []
-    for identifier in sorted(b.keys() & c.keys()):
+    for identifier in changed:
         before, after = _substantive_state(b[identifier]), _substantive_state(c[identifier])
-        if before != after:
-            # Directions and adversity come from the observed states; no value is shown.
-            changes.append({"drift": _drift(before, after, before, after)})
+        # Directions and adversity come from the observed states; no value is shown.
+        changes.append({"drift": _drift(before, after, before, after)})
     resolved = [] if reasons else missing
     drift_summary, adverse = _drift_totals(new, resolved, changes, reasons)
     return {

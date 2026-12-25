@@ -835,6 +835,83 @@ _AGENTFORCE_ROOTS = (
 AMBIGUOUS_DATA = "structured configuration contains ambiguous or non-finite data"
 
 
+_XML_CONFIG_EXTENSIONS = frozenset({".xml", ".props", ".targets", ".csproj", ".fsproj", ".vbproj"})
+
+
+def _load_structured_documents(
+    index: SignatureIndex,
+    extension: str,
+    text: str,
+    documents: Sequence[Any] | None,
+    issues: list[str],
+    limits: list[str],
+) -> tuple[Sequence[Any] | None, list[Match]]:
+    try:
+        if documents is not None and extension in _DOCUMENT_EXTENSIONS:
+            return documents, []
+        if extension in {".yaml", ".yml"}:
+            return strict_bounded_safe_load_all(text, require_string_keys=False), []
+        if extension in {".json", ".jsonc"}:
+            return [load_json_lenient(text)], []
+        if extension == ".toml":
+            return [tomllib.loads(text)], []
+        if extension in _XML_CONFIG_EXTENSIONS:
+            return None, _match_agentforce_xml(index, text, limits)
+        return None, []
+    except (JSONIntegrityError, YAMLIntegrityError):
+        limits.append(AMBIGUOUS_DATA)
+    except (RecursionError, YAMLResourceLimitError):
+        limits.append("structured configuration exceeds parser limits")
+    except ET.ParseError as exc:
+        if _XML_AMPLIFICATION_LIMIT is not None and exc.code == _XML_AMPLIFICATION_LIMIT:
+            limits.append("structured configuration exceeds parser limits")
+        else:
+            issues.append("invalid structured configuration syntax")
+    except (ValueError, yaml.YAMLError):
+        issues.append("invalid structured configuration syntax")
+    return None, []
+
+
+def _match_agentforce_xml(index: SignatureIndex, text: str, limits: list[str]) -> list[Match]:
+    upper = text.upper()
+    if "<!ENTITY" in upper or "<!ATTLIST" in upper:
+        if any(name in text for name in _AGENTFORCE_ROOTS):
+            limits.append(_XML_ENTITY_DECLARATIONS)
+        return []
+    root = ET.fromstring(text)  # noqa: S314 - entity declarations are refused before parsing
+    tag = root.tag.rsplit("}", 1)[-1]
+    if tag in _AGENTFORCE_ROOTS and len(root):
+        return _matches(index, "platform.salesforce-agentforce", "<" + tag + ">")
+    return []
+
+
+def _evaluate_document_workflow_graph(
+    data: dict[str, Any], graph_count: int, limits: list[str]
+) -> tuple[Any, int]:
+    if graph_count >= MAX_GRAPH_DOCUMENTS and is_workflow_graph(data):
+        if graph_count == MAX_GRAPH_DOCUMENTS:
+            limits.append("workflow graph export exceeds document budget")
+        return None, graph_count + 1
+    graph = analyze_workflow_graph(data)
+    if graph is not None:
+        limits.extend(graph.issues)
+        return graph, graph_count + 1
+    return None, graph_count
+
+
+def _attach_workflow_graph(matches_for_key: list[Match], signature: str, graph: Any) -> None:
+    if graph is None or signature != "platform." + graph.metadata["provider"]:
+        return
+    for match in matches_for_key:
+        existing = match.extra.get("workflow_graph")
+        if existing is None:
+            match.extra["workflow_graph"] = graph.metadata
+        elif existing != graph.metadata:
+            graphs = match.extra.setdefault("workflow_graphs", [existing])
+            if graph.metadata not in graphs:
+                graphs.append(graph.metadata)
+
+
 def structured_code_matches(
     index: SignatureIndex,
     rel: str,
@@ -843,81 +920,22 @@ def structured_code_matches(
     limit_errors: list[str] | None = None,
     documents: Sequence[Any] | None = None,
 ) -> list[Match]:
-    """Match recognized operational config shapes, preserving signature policy.
-
-    Dependency/container/IaC declarations are handled by manifests.py. Agent
-    cards and MCP configs have their own validators. Unknown configuration
-    formats deliberately do not fall back to scanning arbitrary prose as code.
-
-    Syntax errors go to ``errors``. A document the parsers refuse because of a
-    nesting or expansion limit goes to ``limit_errors`` (``errors`` when that
-    is not given): its content is unknown rather than malformed, so callers
-    must keep the scan incomplete.
-
-    ``documents`` are the parsed YAML, JSON or TOML documents of ``text`` when
-    the caller already holds them (one, for a single-document file); the text
-    is parsed here otherwise. A caller whose parse failed passes nothing, so
-    the failure is reported here as it always was.
-    """
+    """Match recognized operational config shapes, preserving signature policy."""
     issues = errors if errors is not None else []
     limits = limit_errors if limit_errors is not None else issues
     extension = PurePosixPath(rel).suffix.lower()
     if extension in {".yaml", ".yml"} and has_template_markers(text):
-        # Helm, Jinja and Go-template manifests are not YAML until rendered;
-        # their syntax failure is expected and must not mark the scan
-        # incomplete. Lexical signatures still run over the text elsewhere.
         return []
-    try:
-        if documents is not None and extension in _DOCUMENT_EXTENSIONS:
-            pass
-        elif extension in {".yaml", ".yml"}:
-            documents = strict_bounded_safe_load_all(text, require_string_keys=False)
-        elif extension in {".json", ".jsonc"}:
-            # VS Code settings, dev containers and tsconfig files are JSONC.
-            documents = [load_json_lenient(text)]
-        elif extension == ".toml":
-            documents = [tomllib.loads(text)]
-        elif extension in {".xml", ".props", ".targets", ".csproj", ".fsproj", ".vbproj"}:
-            # ElementTree never resolves external entities, but internal
-            # entities and attribute defaults expand in memory, and Expat
-            # before 2.4 has no amplification limit. A document declaring
-            # either is never parsed. Agentforce metadata declares neither, so
-            # such a candidate is refused as unknown content (as parse_pom
-            # does); any other document (an Ant build file, DocBook, a test
-            # fixture) cannot match and is skipped.
-            upper = text.upper()
-            if "<!ENTITY" in upper or "<!ATTLIST" in upper:
-                if any(name in text for name in _AGENTFORCE_ROOTS):
-                    limits.append(_XML_ENTITY_DECLARATIONS)
-                return []
-            # XML examples in descriptions/CDATA do not become active Salesforce metadata.
-            root = ET.fromstring(text)  # noqa: S314 - entity declarations are refused before parsing; see the guard above
-            tag = root.tag.rsplit("}", 1)[-1]
-            if tag in _AGENTFORCE_ROOTS and len(root):
-                return _matches(index, "platform.salesforce-agentforce", "<" + tag + ">")
-            return []
-        else:
-            return []
-    except (JSONIntegrityError, YAMLIntegrityError):
-        limits.append(AMBIGUOUS_DATA)
-        return []
-    except (RecursionError, YAMLResourceLimitError):
-        limits.append("structured configuration exceeds parser limits")
-        return []
-    except ET.ParseError as exc:
-        if _XML_AMPLIFICATION_LIMIT is not None and exc.code == _XML_AMPLIFICATION_LIMIT:
-            limits.append("structured configuration exceeds parser limits")
-        else:
-            issues.append("invalid structured configuration syntax")
-        return []
-    except (ValueError, yaml.YAMLError):
-        issues.append("invalid structured configuration syntax")
-        return []
+    parsed_docs, direct_matches = _load_structured_documents(
+        index, extension, text, documents, issues, limits
+    )
+    if parsed_docs is None:
+        return direct_matches
     matches: list[Match] = []
     seen: dict[tuple[str, str], list[Match]] = {}
     graph_count = 0
     dify = _DifyProviders()
-    for data in documents:
+    for data in parsed_docs:
         if not isinstance(data, dict):
             continue
         try:
@@ -925,40 +943,30 @@ def structured_code_matches(
         except ValueError:
             limits.append("structured configuration contains ambiguous field aliases")
             return []
-        # Graph analysis is non-scoring metadata on top of the projection below:
-        # a graph past the document budget, or a malformed or over-budget graph,
-        # is a reported limit, never a reason to drop the document's signals.
-        graph = None
-        if graph_count >= MAX_GRAPH_DOCUMENTS and is_workflow_graph(data):
-            if graph_count == MAX_GRAPH_DOCUMENTS:
-                limits.append("workflow graph export exceeds document budget")
-            graph_count += 1
-        else:
-            graph = analyze_workflow_graph(data)
-            if graph is not None:
-                graph_count += 1
-                limits.extend(graph.issues)
-        for signature, projection in chain(_projected_signals(data), _coding_agent_signals(rel, data)):
-            key = (signature, projection)
-            if key not in seen:
-                seen[key] = _matches(index, signature, projection)
-                matches.extend(seen[key])
-            if signature == "platform.dify" and seen[key] and graph_count <= MAX_GRAPH_DOCUMENTS:
-                matches.extend(dify.collect(index, data, limits))
-            if graph is not None and signature == "platform." + graph.metadata["provider"]:
-                _record_graph(seen[key], graph.metadata)
+        graph, graph_count = _evaluate_document_workflow_graph(data, graph_count, limits)
+        _collect_document_projected_matches(index, rel, data, graph, graph_count, dify, limits, seen, matches)
     return matches
 
 
-def _record_graph(matches: list[Match], metadata: dict[str, Any]) -> None:
-    for match in matches:
-        existing = match.extra.get("workflow_graph")
-        if existing is None:
-            match.extra["workflow_graph"] = metadata
-        elif existing != metadata:
-            graphs = match.extra.setdefault("workflow_graphs", [existing])
-            if metadata not in graphs:
-                graphs.append(metadata)
+def _collect_document_projected_matches(
+    index: SignatureIndex,
+    rel: str,
+    data: dict[str, Any],
+    graph: Any,
+    graph_count: int,
+    dify: _DifyProviders,
+    limits: list[str],
+    seen: dict[tuple[str, str], list[Match]],
+    matches: list[Match],
+) -> None:
+    for signature, projection in chain(_projected_signals(data), _coding_agent_signals(rel, data)):
+        key = (signature, projection)
+        if key not in seen:
+            seen[key] = _matches(index, signature, projection)
+            matches.extend(seen[key])
+        if signature == "platform.dify" and seen[key] and graph_count <= MAX_GRAPH_DOCUMENTS:
+            matches.extend(dify.collect(index, data, limits))
+        _attach_workflow_graph(seen[key], signature, graph)
 
 
 # The structured formats a caller may hand over already parsed.

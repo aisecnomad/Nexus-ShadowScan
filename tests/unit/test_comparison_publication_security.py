@@ -311,3 +311,104 @@ def test_report_commands_report_excessive_nesting_safely(tmp_path, command):
     )
     result = CliRunner().invoke(main, args)
     assert result.exit_code == 1 and "Error:" in result.output
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["permissions", "capabilities", "frameworks", "model_providers", "models", "tags"],
+)
+def test_comparison_and_drift_counts_reject_explicit_null_security_arrays(field):
+    from shadowscan.comparison import drift_counts
+
+    before, after = _scored_report(), _scored_report()
+    after["findings"][0][field] = None
+    with pytest.raises(ValueError, match="attributes"):
+        compare_reports(before, after)
+    with pytest.raises(ValueError, match="attributes"):
+        drift_counts(before, after)
+
+    # Absent keys remain valid and compare cleanly as empty arrays.
+    clean_before, clean_after = _scored_report(), _scored_report()
+    clean_before["findings"][0].pop(field, None)
+    clean_after["findings"][0].pop(field, None)
+    assert compare_reports(clean_before, clean_after)["comparable"] is True
+    assert drift_counts(clean_before, clean_after)["comparable"] is True
+
+
+def test_comparison_and_drift_counts_reject_explicit_null_risk_factors():
+    from shadowscan.comparison import drift_counts
+
+    before, after = _scored_report(), _scored_report()
+    after["findings"][0]["risk"]["factors"] = None
+    with pytest.raises(ValueError, match="risk factors"):
+        compare_reports(before, after)
+    with pytest.raises(ValueError, match="risk factors"):
+        drift_counts(before, after)
+
+    clean_before, clean_after = _scored_report(), _scored_report()
+    clean_before["findings"][0]["risk"].pop("factors", None)
+    clean_after["findings"][0]["risk"].pop("factors", None)
+    assert compare_reports(clean_before, clean_after)["comparable"] is True
+    assert drift_counts(clean_before, clean_after)["comparable"] is True
+
+
+def test_digest_loader_validates_every_finding_without_retaining_comparison_state(tmp_path, monkeypatch):
+    import weakref
+
+    from shadowscan import comparison
+
+    original = comparison._substantive_state
+    references = []
+
+    class State(dict):
+        pass
+
+    def track_state(finding):
+        # The previous iteration may still own its last result while this call runs.
+        if len(references) >= 2:
+            assert references[-2]() is None
+        state = State(original(finding))
+        references.append(weakref.ref(state))
+        return state
+
+    monkeypatch.setattr(comparison, "_substantive_state", track_state)
+    report = _report("one", "two", "three")
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    loaded, _ = comparison.load_report_with_digest(path)
+    assert loaded == report
+    assert len(references) == 3
+    report["findings"][-1]["permissions"] = None
+    path.write_text(json.dumps(report), encoding="utf-8")
+    with pytest.raises(ValueError, match="attributes"):
+        comparison.load_report_with_digest(path)
+
+
+@pytest.mark.parametrize("counts_only", [False, True])
+def test_comparison_validates_unmatched_records_and_releases_unchanged_states(monkeypatch, counts_only):
+    import weakref
+
+    from shadowscan import comparison
+
+    compare = comparison.drift_counts if counts_only else comparison.compare_reports
+    before = _report("before", "one", "two", "three")
+    after = _report("one", "two", "three", "after")
+    original = comparison._substantive_state
+    live = weakref.WeakValueDictionary()
+
+    class State(dict):
+        pass
+
+    def tracked(finding):
+        state = State(original(finding))
+        live[id(state)] = state
+        assert len(live) <= 4  # at most one pair plus the previous loop iteration
+        return state
+
+    monkeypatch.setattr(comparison, "_substantive_state", tracked)
+    assert compare(before, after)["comparable"] is True
+    for record in (before["findings"][0], after["findings"][-1]):
+        record["permissions"] = None
+        with pytest.raises(ValueError, match="attributes"):
+            compare(before, after)
+        record["permissions"] = []
