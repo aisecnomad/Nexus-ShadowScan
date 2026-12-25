@@ -124,6 +124,7 @@ def test_report_option_rejects_a_directory_without_disclosing_its_name(tmp_path,
     }
     run = CliRunner().invoke(main, [*args[command], "-o", str(destination)])
     assert run.exit_code == 1 and "--output" in run.stderr
+    assert "directory" in run.stderr
     assert not run.stdout and destination.name not in run.stderr
 
 

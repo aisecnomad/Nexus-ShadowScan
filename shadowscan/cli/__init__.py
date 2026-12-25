@@ -501,7 +501,9 @@ class _ReportOutputPath(click.Path):
     def fail(
         self, message: str, param: click.Parameter | None = None, ctx: click.Context | None = None
     ) -> NoReturn:
-        raise click.BadParameter("provide an accessible file path for the report", ctx=ctx, param=param)
+        raise click.BadParameter(
+            "provide an accessible report filename. A directory alone is invalid", ctx=ctx, param=param
+        )
 
 
 # Incremental state, report output, inventory, signature and gating options.
