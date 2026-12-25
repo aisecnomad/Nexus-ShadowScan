@@ -96,6 +96,22 @@ Counts and figures quoted in an entry are those of its date.
 - The integration keeps the Python tool attribution logic, dependency locks
   and worker image already reviewed in #372.
 
+### Base image refresh for CVE-2026-136270 (December 21)
+
+- `container-security` failed on the scheduled `main` CI run on December 21
+  (and on open pull requests) with no `Dockerfile` or lock change: Trivy
+  reported `CVE-2026-136270` (HIGH) in `wolfi:glibc-2.44`,
+  `wolfi:glibc-2.44-locale-posix`, `wolfi:ld-linux-2.44` and
+  `wolfi:libcrypt1-2.44` at `2.44-r33` (fixed in `2.44-r34`), because
+  `/etc/apk/world` in the base image pinned `2.44-r33` and the Wolfi index
+  still offered that revision to `apk upgrade --available`.
+- Both `FROM` lines in `Dockerfile` move from `sha256:bfabb3bc...` to the
+  `chainguard/wolfi-base:latest` multi-arch OCI index
+  `sha256:2784fca8e78c1f0625487a63bc01b0c86c5fe66c1f3f67ed6bbed48aa6f16200`,
+  which ships `2.44-r39` for all four `glibc-2.44` packages. No ignore rule
+  or severity threshold changed. Placed below `#373` so open pull requests
+  inserting at the top of `## Unreleased` merge without conflicts.
+
 ### Collection, evaluation and release review (December 13)
 
 - Offline process inventory recognizes additional explicit launch targets.

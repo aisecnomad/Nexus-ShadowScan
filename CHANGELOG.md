@@ -34,6 +34,9 @@ explain operator migrations. Earlier per-change entries are preserved in the
   `include_app_settings: true` to inspect Web and Function App settings with
   `Microsoft.Web/sites/config/list/action`. The AWS collector and analyzer
   now live in separate modules.
+- The worker image moves to the 2026-12-21 `chainguard/wolfi-base` digest,
+  whose `glibc-2.44` `2.44-r39` packages fix `CVE-2026-136270` (`2.44-r33`
+  in the previous digest failed the container vulnerability gate).
 - Saved process inventories distinguish Gemini exchange commands and add
   evidence for explicit inference, tool and server entry points.
 - Code scans now resolve local plugin references and C# raw strings more
